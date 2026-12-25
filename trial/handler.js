@@ -2,6 +2,7 @@
 // and inside the browser for practice mode. The server's clock decides every deadline.
 import * as E from './engine.js';
 import { buildSessions } from './field.js';
+import { makeReplay, checkPast, LENGTHS } from './replay.js';
 import { mergeRules, mergeCourses, changes, checkRules, checkCourse } from './settings.js';
 
 const { MIN } = E;
@@ -39,6 +40,7 @@ async function open(store, id) {
     golfers: live(rows.golfer), scores: rows.score || {}, entries: rows.entry || {},
     windows: rows.window || {}, picks: rows.pick || {}, feedback: rows.feedback || {},
     src: rows.src?.src, field: rows.field?.field?.list || [], fieldOut: live(rows.fieldOut),
+    truth: rows.truth || {}, // a replay's scores still to come. Never sent to a phone.
   };
 }
 async function loadConfig(store) {
@@ -48,8 +50,23 @@ async function loadConfig(store) {
 const saveSession = (store, w) => store.put('index', 'session', w.id, w.session);
 const saveEntry = (store, w, e) => { w.entries[e.id] = e; return store.put(w.id, 'entry', e.id, e); };
 
+// A replay's scores arrive when the clock reaches them. When the last one is in, the session is final.
+async function loadScores(w, store, now) {
+  const due = [];
+  for (const g of Object.values(w.golfers)) for (const { hole, strokes, after } of w.truth[g.id] || []) {
+    const key = `${g.id}:${hole}`, at = g.tee + after;
+    if (at <= now && !w.scores[key]) due.push([key, w.scores[key] = { strokes, at }]);
+  }
+  while (due.length) await Promise.all(due.splice(0, 30).map(([key, s]) => store.put(w.id, 'score', key, s, true)));
+  if (!E.allDone(w)) return;
+  Object.assign(w.session, { status: 'final', finalAt: now });
+  await saveSession(store, w);
+}
+
 // Work that is due because time has passed. Any phone's request can trigger it, and running it twice is harmless.
 async function tick(w, { store, now, rng }) {
+  if (w.session.status !== 'open') return;
+  if (w.session.replay) await loadScores(w, store, now);
   if (w.session.status !== 'open') return;
   const gone = Object.values(w.golfers).filter((g) => g.out && !g.out.teed)
     .map((g) => ({ g, due: E.swapDeadline(w, g) })).filter((x) => x.due <= now).sort((a, b) => a.due - b.due || a.g.rank - b.g.rank);
@@ -226,6 +243,7 @@ async function setFieldOut(store, w, name, at) {
 
 const keeper = {
   async score(w, req, { store, now }) {
+    need(!w.session.replay, 'A replay runs by itself.');
     const g = w.golfers[req.golfer], hole = Number(req.hole);
     need(w.session.status === 'open', 'Scores are locked for this session.');
     need(g && hole >= 1 && hole <= 18, 'Golfer or hole not found.');
@@ -244,6 +262,7 @@ const keeper = {
     await store.put(w.id, 'score', key, w.scores[key]);
   },
   async withdraw(w, req, { store, now }) {
+    need(!w.session.replay, 'A replay runs by itself.');
     const g = w.golfers[req.golfer];
     need(g && w.session.status === 'open', 'Golfer not found.');
     if (req.undo) {
@@ -264,6 +283,7 @@ const keeper = {
     await setFieldOut(store, w, f.name, req.undo ? null : now);
   },
   async delay(w, req, { store, now }) {
+    need(!w.session.replay, 'A replay runs by itself.');
     const m = Number(req.minutes), S = w.session;
     need(S.status === 'open' && Number.isInteger(m) && m !== 0 && Math.abs(m) <= 720, 'Give the delay in minutes.');
     for (const g of Object.values(w.golfers)) {
@@ -280,9 +300,20 @@ const keeper = {
     await saveSession(store, w);
   },
   async suspend(w, req, { store, now }) {
+    need(!w.session.replay, 'A replay runs by itself.');
     need(w.session.status === 'open', 'This session is not running.');
     w.session.suspended = !!req.on;
     if (!req.on) w.session.resumedAt = now;
+    await saveSession(store, w);
+  },
+  // A replay waits for everyone, so its start can be moved until it begins.
+  async startIn(w, req, { store, now }) {
+    const S = w.session, m = Number(req.minutes);
+    need(S.replay && S.status === 'open' && now < S.firstTee, 'It has already started.');
+    need(m >= 0.25 && m <= 240, 'Start it within 4 hours.');
+    const by = now + m * MIN - S.firstTee;
+    for (const g of Object.values(w.golfers)) { g.tee += by; await store.put(w.id, 'golfer', g.id, g); }
+    S.firstTee += by; S.closes += by;
     await saveSession(store, w);
   },
   async publish(w, req, { store, now }) {
@@ -346,6 +377,23 @@ const office = {
     const jobs = await build(src, await loadConfig(store), store, now, rng);
     if (!(await store.load('index')).event?.[event]) await store.put('index', 'event', event, { id: event, name });
     for (const j of jobs) await j();
+  },
+  // Loads one past session that can be replayed.
+  async savePast(req, { store }) {
+    need(checkPast(req.past), 'That past session is not complete.');
+    await store.put('replay', 'past', req.past.id, req.past);
+  },
+  async replay(req, { store, now, rng }) {
+    const past = (await store.load('replay')).past?.[req.past], minutes = Number(req.minutes), wait = Number(req.wait);
+    need(past, 'Choose a session to replay.');
+    need(LENGTHS.includes(minutes), 'Choose how long it lasts.');
+    need(wait >= 1 && wait <= 240, 'Start it 1 to 240 minutes from now.');
+    const { rules, courses } = await loadConfig(store);
+    const r = makeReplay(past, rules, courses[past.course], { minutes, begins: now + wait * MIN, realNames: !!req.realNames }, rng);
+    need(!r.errors.length, r.errors.join('\n'));
+    const id = `replay-${Math.floor(now / 1000).toString(36)}-${Math.floor(rng() * 36 ** 4).toString(36).padStart(4, '0')}`;
+    for (const [k, g] of Object.entries(r.golfers)) { await store.put(id, 'golfer', k, g); await store.put(id, 'truth', k, r.truth[k]); }
+    await store.put('index', 'session', id, { ...r.session, id, createdAt: now });
   },
   async saveRules(req, ctx) {
     const { error, rules } = checkRules(req.rules || {});
@@ -434,12 +482,13 @@ export async function handle(req, ctx) {
     }
     const index = await ctx.store.load('index');
     const sessions = Object.entries(index.session || {}).filter(([, s]) => !s.hidden && (isK || s.status !== 'draft'))
-      .map(([id, s]) => ({ id, name: s.name, date: s.date, firstTee: s.firstTee, closes: s.closes, status: s.status, round: s.round, event: index.event?.[s.event]?.name, course: s.rules.course.name }))
+      .map(([id, s]) => ({ id, name: s.name, date: s.date, firstTee: s.firstTee, closes: s.closes, status: s.status, round: s.round, event: s.replay ? 'A real past session in fast-forward' : index.event?.[s.event]?.name, replay: !!s.replay, course: s.rules.course.name }))
       .sort((a, b) => a.firstTee - b.firstTee);
     const out = { ok: true, now: ctx.now, sessions, detail };
     if (detail && detail.champion && req.champions) out.champions = await champions(detail.session.event, index, ctx.store, req.code ? await fanId(req.code) : null, isK, ctx.now);
     if (isK && req.config) {
       out.config = await loadConfig(ctx.store);
+      out.pasts = Object.values((await ctx.store.load('replay')).past || {}).map((p) => p.id);
       out.events = Object.values(index.event || {}).map((x) => x.name);
     }
     return out;

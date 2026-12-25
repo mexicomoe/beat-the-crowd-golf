@@ -216,3 +216,30 @@ test('Tournament Champion, one live pick: keep it or switch for less', async () 
   assert.deepEqual(c.board.map((x) => [x.name, x.points]), [['Team 1', 5], ['Team 4', 5], ['Team 3', 3]]);
   assert.deepEqual(c.mine.map((x) => [x.golfer, x.counts]), [['Golfer 3', false], ['Golfer 9', true]]); assert.equal(c.fans, 4);
 });
+
+test('a replay: scores load by themselves, nobody can see ahead, and it finishes itself', async () => {
+  const T = await setup();
+  const golfers = Array.from({ length: 30 }, (_, i) => ({ name: `Real Person ${i + 1}`, tee: `${7 + Math.floor(i / 10)}:${10 + (i % 10) * 5}`, start: i % 2 ? 10 : 1, rank: i + 1, score: 0, champ: i === 0,
+    strokes: Array.from({ length: 18 }, (_, h) => (i === 4 && h < 6 ? par(h + 1) - 1 : par(h + 1))), done: Array.from({ length: 18 }, (_, h) => ((h - (i % 2 ? 9 : 0) + 18) % 18 + 1) * 15) }));
+  const past = { id: 'one', round: 1, course: 'pga-national', golfers }, K = { key: KEY };
+  await T.bad({ action: 'keeper.savePast', ...K, past: { ...past, golfers: [{ ...golfers[0], strokes: [4] }] } }, /not complete/);
+  await T.bad({ action: 'keeper.savePast', past }, /Only the scorekeeper/); await T.ok({ action: 'keeper.savePast', ...K, past });
+  assert.deepEqual((await T.ok({ action: 'state', ...K, config: true })).pasts, ['one']);
+  const t0 = T.now, made = await T.ok({ action: 'keeper.replay', ...K, past: 'one', minutes: 30, wait: 10 });
+  T.sid = made.sessions.find((s) => s.replay).id;
+  let r = await T.ok(T.fan(1, 'state')); assert.equal(r.detail.session.firstTee, t0 + 10 * MIN); assert.equal(r.detail.golfers.length, 15);
+  await T.ok(T.keep('startIn', { minutes: 2 }));
+  await T.ok(T.picks(1)); await T.ok(T.picks(2, { wgl: 'g5' }));
+  await T.bad(T.keep('score', { golfer: 'g1', hole: 1, strokes: 1 }), /runs by itself/);
+  const seen = [];
+  for (T.now = t0; T.now <= t0 + 33 * MIN; T.now += 5000) {
+    r = await T.ok(T.now % 2 ? T.keep('state') : T.fan(1, 'state')); const text = JSON.stringify(r);
+    assert.ok(!/Real Person|truth/.test(text), 'nothing leaks');
+    seen.push(r.detail.golfers.reduce((a, g) => a + g.strokes.length, 0));
+    if (r.detail.window) { assert.ok(r.detail.window.offers.length >= 2); T.wins = (T.wins || new Set()).add(r.detail.window.id); }
+  }
+  assert.equal(seen[23], 0); assert.ok(seen[100] > 0 && seen[100] < 200); assert.equal(seen.at(-1), 270);
+  assert.ok(T.wins.size >= 10, `windows ${T.wins.size}`); assert.equal(r.detail.session.status, 'final');
+  assert.deepEqual([r.detail.board[0].name, r.detail.board[0].wgl], ['Team 2', 4]);                // rank 5 went lowest
+  await T.bad(T.keep('startIn', { minutes: 5 }), /already started/);
+});

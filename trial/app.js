@@ -43,7 +43,7 @@ function take(r, n) {
   shown = n; S.data = r;
   if (r.detail) { S.detail = r.detail; replay(); }
   if (r.champions) S.champs = r.champions;
-  if (r.config) { S.cfg = r.config; S.events = r.events; }
+  if (r.config) { S.cfg = r.config; S.events = r.events; S.pasts = r.pasts; }
 }
 async function refresh() {
   if (!P && !API_URL) return;
@@ -112,6 +112,7 @@ const two = (n) => n.toFixed(2);
 const off = (n) => (n > 0 ? `<span class="num up">−${two(n)}</span>` : n < 0 ? `<span class="num down">+${two(-n)}</span>` : '<span class="num">0.00</span>');
 const left = (t) => { const s = Math.max(0, Math.ceil((t - now()) / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 const until = (t) => `<span data-until="${t}">${left(t)}</span>`;
+const dur = (m) => (m < 1 ? `${Math.round(m * 60)} seconds` : m === 1 ? '1 minute' : `${m} minutes`);
 const G = (id) => S.detail.golfers.find((g) => g.id === id);
 const WORDS = ['none', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight'];
 const holesOf = (h) => `${h.slice(0, -1).join(', ')} and ${h.at(-1)}`;
@@ -124,6 +125,7 @@ const status = (s) => {
   if (s.status === 'final') return ['Final', ''];
   if (s.status === 'cancelled') return ['Round cancelled. No winner.', ''];
   if (s.status === 'draft') return ['Not open yet', ''];
+  if (s.replay && now() < s.closes) return [now() < s.firstTee ? `Starts at ${clock(s.firstTee)}` : 'Playing now. You can still join.', 'live'];
   if (now() < s.firstTee) return [`Open for picks until ${clock(s.firstTee, true)}`, 'live'];
   if (now() < s.closes) return [`Playing now. Late entry until ${clock(s.closes, true)}`, 'live'];
   return ['Playing now. Entry is closed.', ''];
@@ -193,7 +195,7 @@ const VIEWS = {
     <li><b>Fill your ${five}.</b> ${ks.map((k) => `${WORDS[r.picks[k]]} from Group ${k}`).join(', ').replace(/^./, (x) => x.toUpperCase())}.</li>${li(on.trap, `<b>Name your ${esc(T.name)} golfer.</b> Choose one of your ${five}.`)}<li><b>Guess the lowest score.</b> This only breaks ties.</li></ol>
     <h3>Then watch</h3><ul>${li(on.lowFive, `<b>Low ${five.replace(/^./, (x) => x.toUpperCase())}:</b> each of your ${five} takes off ${r.lowFivePerStroke} for every stroke he finishes under par. Over par costs nothing.`)}
     ${li(on.trap, `<b>The ${esc(T.name)}:</b> your golfer’s score on holes ${holesOf(T.holes)} counts. Par ${change(v(0))}. 1 under ${change(v(-1))}. <b>1 over ${change(v(1))}.</b>`)}
-    ${li(on.birdies, `<b>Who Birdies Next?</b> Every ${B.everyMin} minutes, pick one of ${WORDS[B.offer]} golfers. A birdie takes off ${B.birdie}. An eagle takes off ${B.eagle}.`)}</ul>
+    ${li(on.birdies, `<b>Who Birdies Next?</b> Every ${dur(B.everyMin)}, pick one of ${WORDS[B.offer]} golfers. A birdie takes off ${B.birdie}. An eagle takes off ${B.eagle}.`)}</ul>
     ${r.champion.on ? `<h3>Tournament Champion</h3><p>Pick who wins the tournament. ${r.champion.live ? 'You have one pick. Keep it when you play again, or switch and take that round’s points.' : 'You pick each time you enter a session, and only your best right pick counts.'} It has its own board and never changes your score. The right pick is worth ${[1, 2, 3, 4].map((k) => `${r.champion.pays[k]} in round ${k}`).join(', ')}. Ties go to the closest guess of the winning score, then the earliest pick.</p>` : ''}
     <h3>Got here late?</h3><p>You start near the average score of the fans already playing. Your golfers start at even par, whatever they have done so far. Entry closes ${r.late.closesAtPercent === 50 ? 'halfway' : `${r.late.closesAtPercent}% of the way`} through the session.</p>
     <h3>Your golfer withdrew?</h3><p>If he hasn’t teed off, swap him. If he has, you keep what he earned.</p>`, { back: 'back' });
@@ -202,7 +204,7 @@ const VIEWS = {
     const D = S.detail, F = S.form, late = now() >= D.session.firstTee, need = D.rules.picks, gs = D.golfers.filter((g) => !g.out);
     const wglOpen = gs.filter((g) => !late || !g.teed), trapAny = gs.some((g) => !late || g.trapOk);
     const info = (g) => (late ? (g.teed ? `${g.holesLeft} holes count` : `Tees off ${clock(g.tee)}`) : `Tees off ${clock(g.tee)}`);
-    const tile = (g, act, on, dis) => `<button class="g" data-act="${act}" data-v="${g.id}" aria-pressed="${on}" ${dis ? 'disabled' : ''}>${esc(g.name)}${g.champ ? ' 🏆' : ''}<small>${info(g)}</small></button>`;
+    const tile = (g, act, on, dis) => `<button class="g" data-act="${act}" data-v="${g.id}" aria-pressed="${on}" ${dis ? 'disabled' : ''}>${esc(g.name)}${g.champ ? ' 🏆' : ''}<small>${D.session.replay ? `Ranked ${g.rank}${late && g.teed ? `, ${g.holesLeft} holes count` : ''}` : info(g)}</small></button>`;
     const groups = (fn, note) => Object.keys(need).map((k) => `<div class="group">Group ${k}<span>${note(k)}</span></div><div class="golfers">${gs.filter((g) => g.group === k).map(fn).join('')}</div>`).join('');
     const picked = (k) => F.team.filter((id) => G(id)?.group === k).length;
     const all = steps(), at = all.indexOf(F.step) + 1, total = teamSize(D.rules), T = D.rules.trap;
@@ -272,8 +274,8 @@ const TABS = {
       return open ? `<h2>You’re not in yet</h2><p>It takes about a minute.</p>${btn('startEnter', 'Make my picks')}` : '<h2>Entry is closed</h2><p>You can still follow the leaders and the golfers.</p>';
     }
     if (now() < s.firstTee && s.status === 'open') {
-      return `<h2>You’re in, ${esc(me.name)}</h2><p>Play starts at ${clock(s.firstTee, true)}. You can change your picks until then.</p><div class="card lines">${me.team.map((t) => `<div><b>${nm(t.g)}</b><span class="tag">${[t.g === me.wgl && 'Goes low', t.g === me.trap && D.rules.trap.name].filter(Boolean).join(', ')}</span></div>`).join('')}<div><b>Lowest score guess</b><span class="num">${me.guess}</span></div></div>
-      ${D.next ? `<p class="muted">First birdie pick: ${clock(D.next, true)}. A new one opens every ${D.rules.birdiesNext.everyMin} minutes and stays open for ${D.rules.birdiesNext.openMin}.</p>` : ''}${btn('startEnter', 'Change my picks', 'alt')}${codeNote()}`;
+      return `<h2>You’re in, ${esc(me.name)}</h2><p>${s.replay ? `Play starts in <b>${until(s.firstTee)}</b>` : `Play starts at ${clock(s.firstTee, true)}`}. You can change your picks until then.</p>${s.replay ? `<p>Keep this open. The whole day of golf takes about ${s.replay.minutes} minutes, and scores load by themselves.</p>` : ''}<div class="card lines">${me.team.map((t) => `<div><b>${nm(t.g)}</b><span class="tag">${[t.g === me.wgl && 'Goes low', t.g === me.trap && D.rules.trap.name].filter(Boolean).join(', ')}</span></div>`).join('')}<div><b>Lowest score guess</b><span class="num">${me.guess}</span></div></div>
+      ${D.next ? `<p class="muted">First birdie pick: ${clock(D.next, true)}. A new one opens every ${dur(D.rules.birdiesNext.everyMin)} and stays open for ${dur(D.rules.birdiesNext.openMin)}.</p>` : ''}${btn('startEnter', 'Change my picks', 'alt')}${codeNote()}`;
     }
     const row = D.board.find((r) => r.me), sc = me.score, tr = me.trap ? G(me.trap) : null;
     let b = `<div class="score"><b>${two(sc.total)}</b><span>${row.rank === 1 && fin ? 'You won!' : `${row.tied && !fin ? 'T' : ''}${row.rank} of ${D.board.length}`}<small>${me.late ? `Started at ${two(me.start)}` : `Started at ${me.start}`}</small></span></div>`;
@@ -315,10 +317,22 @@ const feedback = () => `<div class="card"><h3>Two quick questions</h3><p>Would y
 // ---------- scorekeeper screens ----------
 VIEWS.k = () => {
   const list = S.data?.sessions || [];
-  let b = list.map((s) => `<div class="card"><h3>${esc(s.name)}, ${dayOf(s.date)}</h3><p class="muted">${esc(s.event)}, round ${s.round}, ${esc(s.course)}</p><p class="tag">${status(s)[0]}</p>${btn('kOpen', s.status === 'draft' ? 'Check it and open it' : 'Run this session', '', `data-v="${esc(s.id)}"`)}</div>`).join('') || '<p>No sessions yet. Set one up when tee times come out.</p>';
-  b += btn('kSetup', 'Set up a session', list.length ? 'alt' : '') + btn('kConsole', 'Admin Console: rules, payouts and courses', 'alt');
+  let b = list.map((s) => `<div class="card"><h3>${esc(s.name)}, ${dayOf(s.date)}</h3><p class="muted">${esc(s.event)}${s.replay ? '' : `, round ${s.round}, ${esc(s.course)}`}</p><p class="tag">${status(s)[0]}</p>${btn('kOpen', s.status === 'draft' ? 'Check it and open it' : 'Run this session', '', `data-v="${esc(s.id)}"`)}</div>`).join('') || '<p>No sessions yet. Set one up when tee times come out.</p>';
+  b += btn('kSetup', 'Set up a session', list.length ? 'alt' : '') + (P ? '' : btn('kReplay', 'Replay a past session with friends', 'alt')) + btn('kConsole', 'Admin Console: rules, payouts and courses', 'alt');
   if (!P) b += btn('kShare', 'Show the QR code', 'alt');
   return page('Scorekeeper', '', b, { back: 'toFan' });
+};
+const pick = (key, list, cur) => `<div class="row">${list.map(([v, t]) => `<button class="g center" data-act="rSet" data-v="${key}:${v}" aria-pressed="${String(cur) === String(v)}">${t}</button>`).join('')}</div>`;
+VIEWS.kReplay = () => {
+  const R = S.replay;
+  if (!S.pasts) return page('Replay', '', '<p class="muted">Loading…</p>', { back: 'k' });
+  if (!S.pasts.length) return page('Replay', '', '<p>No past sessions are loaded yet.</p>', { back: 'k' });
+  return page('Replay', 'A real session in fast-forward', `<p>Everyone plays on their own phone. Scores load by themselves, so you can play too.</p>
+  <label>Which one?</label>${pick('past', S.pasts.map((x, i) => [x, i + 1]), R.past)}<p class="muted hint">These are four real sessions, unnamed so nobody can look up the results.</p>
+  <label>How many minutes should it last?</label>${pick('minutes', [5, 20, 30, 45].map((x) => [x, x]), R.minutes)}
+  <label>Start in how many minutes?</label>${pick('wait', [5, 10, 15, 30].map((x) => [x, x]), R.wait)}<p class="muted hint">Friends make their picks before it starts. You can change this later.</p>
+  <label>Show the golfers’ real names?</label>${pick('realNames', [['', 'No'], ['1', 'Yes']], R.realNames)}<p class="muted hint">With real names, anyone can look up what happened.</p>
+  ${btn('kMakeReplay', 'Open it for friends')}`, { back: 'k' });
 };
 VIEWS.kShare = () => page('Invite players', '', `<img class="qr" src="icons/qr.svg" alt="QR code for the game"><p class="center">${esc(APP_URL)}</p><p class="muted center">This is the player link. It does not give anyone scorekeeper access.</p>`, { back: 'k' });
 const opt = (v, t, cur) => `<option value="${esc(v)}" ${String(cur) === String(v) ? 'selected' : ''}>${esc(t)}</option>`;
@@ -392,6 +406,11 @@ const NAMES = { '-3': 'Albatross', '-2': 'Eagle', '-1': 'Birdie', 0: 'Par', 1: '
 const KT = {
   scores() {
     const D = S.detail, s = D.session;
+    if (s.replay && s.status === 'open') {
+      const wait = now() < s.firstTee;
+      return `${wait ? `<h2>Starts in ${until(s.firstTee)}</h2><p>${D.board.length} ${D.board.length === 1 ? 'player is' : 'players are'} in.</p>${btn('kStartIn', 'Start in 1 minute', '', 'data-v="1"')}${btn('kStartIn', 'Wait 5 minutes from now', 'alt', 'data-v="5"')}${btn('kShare', 'Show the QR code', 'alt')}` : '<h2>Scores are loading by themselves</h2>'}
+      ${btn('toFan', 'Play along', 'alt')}${TABS.board()}`;
+    }
     if (s.status !== 'open') return `<h2>${status(s)[0]}</h2><p>Scores are locked.</p>${TABS.board()}`;
     let b = D.keeper.allDone ? `<div class="card live"><h3>Every golfer is done</h3><p>Check the totals against the leaderboard first. After this, nothing can change.</p>${btn('kFinal', S.sheet?.g === 'final' ? 'Tap again to finish' : 'Finish and name the winner')}</div>` : '';
     const rows = D.golfers.filter((g) => !g.out && g.strokes.length < 18).sort((a, b) => a.tee - b.tee || a.start - b.start || a.rank - b.rank);
@@ -418,6 +437,7 @@ const KT = {
       if (s.status === 'open' && off.length) b += `<label for="fout">A golfer not on the card withdrew</label><select id="fout" data-in="fout">${opt('', 'Choose a golfer', S.fout || '')}${off.map((f) => opt(f.name, `${f.name}${f.out ? ' (out)' : ''}`, S.fout)).join('')}</select>${btn('kFieldOut', off.find((f) => f.name === S.fout)?.out ? 'He is back in' : 'Mark him out', 'alt')}`;
     }
     if (s.status !== 'open') return b;
+    if (s.replay) return btn('kCancel', S.sheet?.g === 'cancel' ? 'Tap again to cancel. No winner.' : 'Cancel this replay', 'danger');
     return `${b}<h3>Weather</h3>${btn('kSuspend', s.suspended ? 'Play has resumed' : 'Play is suspended', 'alt')}
     <label for="delay">Minutes to move tee times still to come</label><div class="row"><input id="delay" data-in="delay" inputmode="numeric" value="${esc(S.delay || '')}" placeholder="30">${btn('kDelay', 'Move them', 'alt', 'style="margin:0"')}</div>
     <h3>If the Tour cancels the round</h3>${btn('kCancel', S.sheet?.g === 'cancel' ? 'Tap again to cancel. No winner.' : 'Cancel this session', 'danger')}`;
@@ -523,6 +543,10 @@ const ACT = {
   toFan() { S.sheet = null; if (!P) S.sid = null; go(P ? 'play' : 'home'); refresh(); },
   // scorekeeper
   k() { if (!P) S.sid = null; go('k'); refresh(); },
+  kReplay() { S.replay = { past: S.pasts?.[0], minutes: 30, wait: 10, realNames: '' }; go('kReplay'); loadConfig().then(() => { S.replay.past ||= S.pasts?.[0]; draw(); }); },
+  rSet(v) { const i = v.indexOf(':'); S.replay[v.slice(0, i)] = v.slice(i + 1); draw(); },
+  async kMakeReplay() { const R = S.replay; if (await send('keeper.replay', { past: R.past, minutes: Number(R.minutes), wait: Number(R.wait), realNames: !!R.realNames }, 'It’s open. Friends can join now.')) go('k'); },
+  kStartIn(v) { send('keeper.startIn', { minutes: Number(v) }, 'Start time changed.'); },
   kOpen(v) { S.sid = v; if (S.detail?.id !== v) S.detail = null; S.kTab = 'scores'; go('kRun'); refresh(); },
   async kSetup() { go('kSetup'); await loadConfig(); }, kShare() { go('kShare'); },
   async kCreate() { const sid = S.sid; S.sid = null; if (await send('keeper.create', S.setup, 'Done. Now check each card.')) { S.setup.text = ''; go('k'); } else if (P) S.sid = sid; },
@@ -613,7 +637,7 @@ setInterval(() => {
   for (const el of document.querySelectorAll('[data-until]')) { const t = left(Number(el.dataset.until)); if (el.textContent !== t) { el.textContent = t; zero ||= t === '0:00'; } }
   if (document.hidden) return;
   const D = S.detail, opens = D?.next && now() >= D.next && !D.window;
-  if (++beat % 15 === 0 || zero || (opens && beat % 4 === 0)) { if (S.queue.length) flush(); else refresh(); }
+  if (++beat % (D?.session.replay && D.session.status === 'open' ? 5 : 15) === 0 || zero || (opens && beat % 4 === 0)) { if (S.queue.length) flush(); else refresh(); }
 }, 1000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 addEventListener('online', () => { flush(); refresh(); });

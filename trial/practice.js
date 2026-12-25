@@ -3,10 +3,9 @@
 import { handle, memoryStore } from './handler.js';
 import { sessionRules } from './settings.js';
 import { MIN, playOrder } from './engine.js';
+import { NAMES } from './replay.js';
 import { localTime, parseClock } from './field.js';
 
-const NAMES = ['Cal Whitaker', 'Diego Marsh', 'Owen Tillery', 'Ben Castellan', 'Ty Lindqvist', 'Marcus Vane', 'Joon Harlow', 'Pete Okafor', 'Sam Brightwater',
-  'Luke Farraday', 'Nico Penhall', 'Drew Santoro', 'Will Ashgrove', 'Theo Rusk', 'Gabe Holloway'];
 const TEES = ['6:45', '6:56', '7:07', '7:07', '7:18', '7:18', '7:29', '7:40', '7:40', '7:51', '8:02', '8:13', '8:13', '8:24', '8:33'];
 const BOTS = ['Shank You', 'Par-Tee Time', 'Three Putt Club', 'Sand Bagger', 'Mulligan Man', 'Happy Hook', 'Fore Real', 'Gimme That', 'Water Hazard', 'Cart Path Only', 'Bogey Nights'];
 export const PRACTICE_KEY = 'practice';

@@ -29,8 +29,8 @@ export function parseClock(s) {
 
 const num = (s) => (/^e$/i.test(s) ? 0 : /^[+-]?\d+(\.\d+)?$/.test(s) ? Number(s) : null);
 
-// Fills the groups from the session's ranked golfers. best = the lowest score to par in the tournament, or null in round 1.
-function makeCard(list, rules, best) {
+// Fills the groups from the session's ranked golfers. From round 2, the session's leader is always on it.
+function makeCard(list, rules, hasLeader) {
   const sorted = list.slice().sort((a, b) => a.rank - b.rank || a.score - b.score);
   const ids = Object.keys(rules.groups), last = ids.at(-1), second = ids[1] || last, above = ids.at(-2) || last;
   const groups = {}, from = {}, used = new Set();
@@ -43,8 +43,9 @@ function makeCard(list, rules, best) {
     for (const r of groups[k]) used.add(r);
   };
   const put = (k, r, keep) => { const i = groups[k].findLastIndex((x) => x !== keep); used.delete(groups[k][i]); groups[k][i] = r; used.add(r); };
-  // The leader is always on the card, in one of the first two groups. So is the defending champion.
-  const leader = best == null ? null : sorted.find((r) => r.score === best);
+  const best = Math.min(...sorted.map((r) => r.score));
+  // A leader who isn't in the first two groups takes the last place in the second. The defending champion is always on too.
+  const leader = hasLeader && best < 9999 ? sorted.find((r) => r.score === best) : null;
   for (const k of ids) {
     fill(k);
     if (k === second && leader && !used.has(leader)) put(k, leader);
@@ -73,8 +74,7 @@ export function buildSessions(req, allRules, course) {
   });
   if (!rows.length && !errors.length) errors.push('Paste the list of golfers first.');
   if (rows.filter((r) => r.champ).length > 1) errors.push('Only one golfer can be marked * as defending champion.');
-  const best = Math.min(...rows.map((r) => r.score));
-  if (round > 1 && best === 9999 && !errors.length) errors.push('Add each golfer’s score to par after his rank, so the leader is on the card.');
+  if (round > 1 && rows.length && rows.every((r) => r.score === 9999) && !errors.length) errors.push('Add each golfer’s score to par after his rank, so the leader is on the card.');
   if (errors.length) return { errors, sessions: [] };
 
   const dayName = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][new Date(`${date}T12:00:00Z`).getUTCDay()];
@@ -89,7 +89,7 @@ export function buildSessions(req, allRules, course) {
   for (const [part, name, list] of parts) {
     if (!list.length) continue;
     if (list.length < size) { errors.push(`${name} has ${list.length} golfers. It needs at least ${size}.`); continue; }
-    const card = makeCard(list, rules, round > 1 ? best : null);
+    const card = makeCard(list, rules, round > 1);
     const golfers = {};
     card.forEach(({ r, group, rank }, i) => {
       const id = `g${i + 1}`;
