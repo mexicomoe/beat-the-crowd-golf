@@ -28,7 +28,7 @@ The Supabase project is `btc-golf-trial`.
 - **App:** `trial/config.js` holds the function's address.
 - **Scorekeeper's phone:** open `…/trial/#keeper=THE_KEY` once.
 
-A free Supabase project pauses after 7 days without use, so open it again the week of the trial.
+A free Supabase project pauses after about a week with little use. The database job `keep-awake` asks the server for its session list every 3 hours to prevent that. It is at the end of `schema.sql`.
 
 ## Admin Console
 

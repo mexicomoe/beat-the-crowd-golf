@@ -20,3 +20,9 @@ revoke all on function public.btc_touch() from public, anon, authenticated;
 drop trigger if exists btc_touch on public.btc_rows;
 create trigger btc_touch before insert or update on public.btc_rows
   for each row execute function public.btc_touch();
+
+-- Keeps a free project from pausing: asks the game server for its session list every 3 hours.
+-- Stop it with: select cron.unschedule('keep-awake');
+create extension if not exists pg_cron;
+create extension if not exists pg_net with schema extensions;
+select cron.schedule('keep-awake', '23 */3 * * *', $$select net.http_post(url := 'https://nlbwhfaphuemndrtwbfh.supabase.co/functions/v1/api', body := '{"action":"state"}'::jsonb, timeout_milliseconds := 10000)$$);
