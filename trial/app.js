@@ -326,14 +326,13 @@ const yesNo = (key, v) => `<div class="row">${[[1, 'Yes'], [0, 'No']].map(([x, t
 VIEWS.kSetup = () => {
   const U = S.setup;
   if (!S.cfg) return page('Set up a session', '', '<p class="muted">Loading…</p>', { back: 'k' });
-  const rank = ['', 'world ranking', 'round 1 score to par, then world ranking after another comma', '36-hole score to par, then world ranking after another comma', '54-hole score to par, then world ranking after another comma'][U.round];
   return page('Set up a session', '', `<label for="event">Tournament</label><input id="event" data-in="event" maxlength="40" placeholder="Cognizant Classic" list="events" autocomplete="off" value="${esc(U.event)}"><datalist id="events">${(S.events || []).map((x) => `<option value="${esc(x)}">`).join('')}</datalist>
   <label for="course">Course</label><select id="course" data-in="course">${Object.values(S.cfg.courses).map((c) => opt(c.id, c.name, U.course)).join('')}</select>
   <label for="round">Round</label><select id="round" data-in="round">${[1, 2, 3, 4].map((k) => opt(k, `Round ${k}`, U.round)).join('')}</select>
   <label for="date">Day</label><input id="date" type="date" data-in="date" value="${U.date}">
   <label>Split into morning and afternoon?</label>${yesNo('split', U.split)}
-  <label for="list">Golfers, one per line</label><p class="muted">Name, tee time, starting hole (1 or 10), ${rank}. Put * before the defending champion. Paste everyone playing this course and the app picks the card. Use the course’s own time.</p>
-  <textarea id="list" data-in="list" spellcheck="false" autocomplete="off" placeholder="Golfer One, 6:45, 1, 21&#10;* Golfer Two, 12:05, 10, 48">${esc(U.text)}</textarea>${btn('kCreate', 'Make the cards')}<p class="muted">Nobody sees them until you open them.</p>`, { back: 'k' });
+  <label for="list">Golfers, one per line</label><p class="muted">Name, tee time, starting hole (1 or 10), rank${U.round > 1 ? ', score to par so far' : ''}. Rank is how good he was before the tournament: 1 is best. Use the same ranks all four rounds. Put * before the defending champion. Paste everyone playing this course and the app picks the card. Use the course’s own time.</p>
+  <textarea id="list" data-in="list" spellcheck="false" autocomplete="off" placeholder="Golfer One, 6:45, 1, 21${U.round > 1 ? ', -5' : ''}&#10;* Golfer Two, 12:05, 10, 48${U.round > 1 ? ', E' : ''}">${esc(U.text)}</textarea>${btn('kCreate', 'Make the cards')}<p class="muted">Nobody sees them until you open them.</p>`, { back: 'k' });
 };
 
 // ---------- Admin Console ----------
@@ -358,8 +357,9 @@ VIEWS.kSection = () => {
     b += `${small(f.path, esc(f.label), v, f.type === 'number' && f.min >= 0 ? 'inputmode="decimal"' : '')}${hint ? `<p class="muted hint">${esc(hint)}</p>` : ''}`;
   }
   if (sec.groups) {
-    b += '<p class="muted" style="margin-top:14px">The best-ranked golfers fill Group A first, then B, then C.</p>';
+    b += '<p class="muted" style="margin-top:14px">The best-ranked golfers fill Group A first, then B, then C. From round 2 the leader is always on the card.</p>';
     b += R.groups.map((g, i) => `<div class="card"><h3>Group ${'ABCD'[i]}</h3><p class="muted">Golfers on the card in each round</p><div class="row four">${[0, 1, 2, 3].map((k) => small(`groups.${i}.size.${k}`, `R${k + 1}`, g.size[k], 'inputmode="numeric"')).join('')}</div>
+    ${small(`groups.${i}.skip`, 'Golfers left off just above this group', g.skip, 'inputmode="numeric"')}
     <div class="row">${small(`groups.${i}.pick`, 'A fan picks', g.pick, 'inputmode="numeric"')}${small(`groups.${i}.goesLow`, 'Goes Low pays', g.goesLow, 'inputmode="decimal"')}</div>${R.groups.length > 1 ? btn('kDropGroup', 'Remove this group', 'danger', `data-v="${i}"`) : ''}</div>`).join('');
     if (R.groups.length < 4) b += btn('kAddGroup', 'Add a group', 'alt');
   }
@@ -536,13 +536,13 @@ const ACT = {
   },
   kPar(v) { const c = S.edit.course, i = Number(v), old = c.pars[i]; c.pars[i] = old === 5 ? 3 : old + 1; if (c.birdieRate[i] === TYPICAL_BIRDIE[old]) c.birdieRate[i] = TYPICAL_BIRDIE[c.pars[i]]; draw(); },
   kTypical() { const c = S.edit.course; c.birdieRate = c.pars.map((p) => TYPICAL_BIRDIE[p]); draw(); },
-  kAddGroup() { S.edit.rules.groups.push({ size: [5, 5, 5, 5], pick: 0, goesLow: 4 }); draw(); }, kDropGroup(v) { S.edit.rules.groups.splice(Number(v), 1); draw(); },
+  kAddGroup() { S.edit.rules.groups.push({ skip: 0, size: [5, 5, 5, 5], pick: 0, goesLow: 4 }); draw(); }, kDropGroup(v) { S.edit.rules.groups.splice(Number(v), 1); draw(); },
   kTrap(v) { const t = S.edit.course.trap, h = Number(v); t.holes = t.holes.includes(h) ? t.holes.filter((x) => x !== h) : [...t.holes, h].sort((a, b) => a - b); draw(); },
   kUp(v) { const t = S.edit.rules.tiebreak, i = Number(v); [t[i - 1], t[i]] = [t[i], t[i - 1]]; draw(); },
   async kSaveRules() {
     const r = structuredClone(S.edit.rules);
     for (const f of FIELDS) if (f.type === 'number') put(r, f.path, number(read(r, f.path)));
-    for (const g of r.groups) { g.size = g.size.map(number); g.pick = number(g.pick); g.goesLow = number(g.goesLow); }
+    for (const g of r.groups) { g.size = g.size.map(number); g.skip = number(g.skip); g.pick = number(g.pick); g.goesLow = number(g.goesLow); }
     if (await send('keeper.saveRules', { rules: r, config: true }, 'Saved.')) go('kConsole');
   },
   async kSaveCourse() {

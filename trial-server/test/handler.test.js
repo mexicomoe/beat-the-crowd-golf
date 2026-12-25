@@ -6,6 +6,8 @@ import { handle, memoryStore } from '../../trial/handler.js';
 import { playOrder, MIN } from '../../trial/engine.js';
 import { localTime, parseClock } from '../../trial/field.js';
 
+// A small card with no gap, so the ids in these tests are easy to follow.
+const MINE = () => mergeRules({ groups: [[3, 1, 3], [9, 3, 4], [3, 1, 6]].map(([n, pick, goesLow], i) => ({ id: 'ABC'[i], skip: 0, size: [n, n, n, n], pick, goesLow })) });
 const at = (s) => localTime('2027-02-25', parseClock(s), COURSES['pga-national'].timezone);
 const KEY = 'secret-key';
 const TEES = ['6:45', '6:45', '6:56', '6:56', '7:07', '7:07', '7:18', '7:18', '7:29', '7:40', '7:51', '8:02', '8:13', '8:24', '8:33'];
@@ -19,6 +21,7 @@ export async function setup(store = memoryStore()) {
   const raw = (req) => handle(req, { store, now: T.now, rng: () => (seed = (seed + 0.137) % 1), adminKey: KEY });
   const ok = async (req) => { const r = await raw(req); assert.equal(r.error, undefined); return r; };
   const bad = async (req, re) => { const r = await raw(req); assert.equal(r.ok, false); assert.match(r.error, re); };
+  await ok({ action: 'keeper.saveRules', key: KEY, rules: MINE() });
   let r = await ok({ action: 'keeper.create', key: KEY, ...DAY });
   T.sid = r.sessions[0].id;
   T.fan = (n, action, x = {}) => ({ action, session: T.sid, code: code(n), ...x });
@@ -144,7 +147,7 @@ test('the scorekeeper key can be checked from a stored fingerprint', async () =>
 });
 
 test('settings change drafts, never open sessions, and a bad change saves nothing', async () => {
-  const T = await setup(), rules = mergeRules(); rules.start = 80;
+  const T = await setup(), rules = MINE(); rules.start = 80;
   const cfg = async () => (await T.ok({ action: 'state', key: KEY, config: true })).config;
   await T.bad({ action: 'keeper.saveRules', rules }, /Only the scorekeeper/);
   await T.ok({ action: 'keeper.saveRules', key: KEY, rules }); assert.equal((await cfg()).rules.start, 80);
@@ -170,14 +173,14 @@ test('another course: its own pars, time zone and stretch', async () => {
 });
 
 test('Tournament Champion, best of several picks', async () => {
-  const T = await setup(), rules = mergeRules(); rules.champion.on = true; rules.champion.live = false;
+  const T = await setup(), rules = MINE(); rules.champion.on = true; rules.champion.live = false;
   await T.ok({ action: 'keeper.saveRules', key: KEY, rules }); await T.ok(T.keep('publish'));
   await T.bad(T.picks(1), /who wins/); await T.bad(T.picks(1, { champ: { g: 'Nobody', guess: -10 } }), /who wins/);
   const pick = (g, guess) => ({ champ: { g, guess, contact: '555-0100' } });
   await T.ok(T.picks(1, pick('Golfer 15', -12))); await T.ok(T.picks(2, pick('Golfer 3', -14)));
   await T.ok(T.keep('withdraw', { golfer: 'g15' }));                                     // tees off 8:33
   await T.ok(T.fan(1, 'champion', { golfer: 'Golfer 3' })); await T.bad(T.fan(2, 'champion', { golfer: 'Golfer 4' }), /locked/);
-  const r2 = await T.ok({ action: 'keeper.create', key: KEY, ...DAY, date: '2027-02-26', round: 2 });
+  const r2 = await T.ok({ action: 'keeper.create', key: KEY, ...DAY, text: LIST.replaceAll('\n', ', 0\n') + ', 0', date: '2027-02-26', round: 2 });
   const two = r2.sessions.find((s) => s.round === 2).id; await T.ok({ ...T.keep('publish'), session: two });
   await T.ok({ ...T.picks(3, pick('Golfer 3', -17)), session: two }); await T.ok({ ...T.picks(2, pick('Golfer 9', -17)), session: two });
   const ev = r2.sessions.find((s) => s.round === 2) && (await T.ok({ action: 'state', key: KEY, session: two })).detail.session.event;
@@ -190,14 +193,14 @@ test('Tournament Champion, best of several picks', async () => {
 });
 
 test('Tournament Champion, one live pick: keep it or switch for less', async () => {
-  const T = await setup(), rules = mergeRules(); rules.champion.on = true;
+  const T = await setup(), rules = MINE(); rules.champion.on = true;
   await T.ok({ action: 'keeper.saveRules', key: KEY, rules }); await T.ok(T.keep('publish'));
   const pick = (g, guess) => ({ champ: { g, guess } }), keep = { champ: { keep: true } };
   await T.bad(T.picks(1, keep), /who wins/);
   for (const n of [1, 2, 4]) await T.ok(T.picks(n, pick('Golfer 3', -12)));
   T.now += MIN; await T.ok(T.picks(3, pick('Golfer 9', -12)));
   T.now += MIN;
-  const r2 = await T.ok({ action: 'keeper.create', key: KEY, ...DAY, date: '2027-02-26', round: 2 }), two = r2.sessions.find((s) => s.round === 2).id;
+  const r2 = await T.ok({ action: 'keeper.create', key: KEY, ...DAY, text: LIST.replaceAll('\n', ', 0\n') + ', 0', date: '2027-02-26', round: 2 }), two = r2.sessions.find((s) => s.round === 2).id;
   await T.ok({ ...T.keep('publish'), session: two });
   const inTwo = (n, x) => T.ok({ ...T.picks(n, x), session: two });
   const p = (await T.ok({ ...T.fan(1, 'state'), session: two })).detail.champion.prior;

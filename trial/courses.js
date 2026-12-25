@@ -1,7 +1,8 @@
 // Courses the game can be played on. The scorekeeper can edit these or add more in the app.
 // birdieRate is the share of rounds with birdie or better on each hole, measured from PGA Tour rounds
-// (golfastr data; the note says how many). The tough holes are the three in a row with the most double bogeys
-// or worse, except at PGA West Stadium, where the finish is a near tie and is the part on TV.
+// (golfastr data; the note says how many). The tough holes were chosen for the most double bogeys or worse,
+// except at PGA West Stadium, where the finish is a near tie and is the part on TV.
+// La Quinta, Torrey Pines North and Scottsdale have no real trap, so those are close calls.
 // split: whether rounds 1 and 2 have a morning and an afternoon wave.
 // The payouts were set for PGA National only.
 export const COURSES = {
@@ -23,7 +24,7 @@ export const COURSES = {
     id: 'pga-west-nicklaus', name: 'PGA West, Nicklaus Course', timezone: 'America/Los_Angeles', split: false,
     pars: [4, 4, 3, 5, 4, 4, 5, 3, 4, 4, 5, 3, 4, 4, 5, 4, 3, 4],
     birdieRate: [0.33, 0.27, 0.09, 0.57, 0.31, 0.21, 0.63, 0.15, 0.2, 0.32, 0.69, 0.23, 0.33, 0.32, 0.4, 0.29, 0.15, 0.18],
-    trap: { name: 'Tough Three', holes: [7, 8, 9] },
+    trap: { name: 'Tough Three', holes: [8, 9, 18] },
     note: 'Measured from 616 rounds, 2023 to 2026.',
   },
   'la-quinta': {

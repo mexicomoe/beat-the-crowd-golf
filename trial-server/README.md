@@ -36,6 +36,15 @@ Open the scorekeeper link, then **Admin Console**. Changes are saved in the data
 
 Courses come from `courses.js` until edited in the console. The payouts were set for PGA National only. Where a tournament uses several courses on one day, set up a session with only the golfers playing one course.
 
+## The list of golfers
+
+One golfer per line: name, tee time, starting hole, rank, and from round 2 his score to par so far. Put `*` before the defending champion.
+
+- **Rank** is the golfer's standing by player rating before the tournament, and 1 is best. Use the same ranks for all four rounds. Leave it blank for a golfer with no rating.
+- The app makes the groups: ranks 1 to 4, 5 to 10, and 21 to 25 among the golfers in that session.
+- From round 2 the leader is always on the card, and the defending champion always is.
+- With fewer than 25 golfers in a session, Group C is filled from the closest golfers above, so its longshots are less long.
+
 ## Choices that go beyond the rules document
 
 - **Stale scores.** A golfer whose last score is over 25 minutes old is not offered in Who Birdies Next, because hand entry has fallen behind on him. `staleAfterMin` in `rules.js` controls this.
