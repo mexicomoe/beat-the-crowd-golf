@@ -4,7 +4,9 @@ The game people play is in `trial/`. This folder holds the part that lets phones
 
 | File | What it does |
 |---|---|
-| `trial/rules.js` | **Every score value and time limit. Change numbers here.** |
+| `trial/rules.js` | The starting value of every rule and payout. Day to day, change them in the app's Admin Console |
+| `trial/settings.js` | What the Admin Console can edit, with limits |
+| `trial/courses.js` | Pars, birdie rates and the tough stretch for each course |
 | `trial/engine.js` | The scoring rules (release 5) |
 | `trial/handler.js` | The game server: entries, deadlines, withdrawals, birdie picks |
 | `trial/field.js` | Turns a pasted list of golfers into sessions and cards |
@@ -27,6 +29,12 @@ The Supabase project is `btc-golf-trial`.
 - **Scorekeeper's phone:** open `…/trial/#keeper=THE_KEY` once.
 
 A free Supabase project pauses after 7 days without use, so open it again the week of the trial.
+
+## Admin Console
+
+Open the scorekeeper link, then **Admin Console**. Changes are saved in the database and apply to sessions that aren't open yet. An open session keeps the rules it opened with.
+
+Courses come from `courses.js` until edited in the console. The payouts were set for PGA National only. Where a tournament uses several courses on one day, set up a session with only the golfers playing one course.
 
 ## Choices that go beyond the rules document
 

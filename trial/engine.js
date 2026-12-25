@@ -47,8 +47,9 @@ export function trapResult(w, g) {
   return { done, played: r.length, toPar, value: done ? c(w.rules.trap.pays[k]) : 0 };
 }
 
-export const trapStart = (w, g) => playOrder(g.start).indexOf(w.rules.trap.holes[0]);
-export const trapOpen = (w, g, at) => !g.out && firstSafe(w, g, at) <= trapStart(w, g);
+// Where the stretch begins for this golfer, even if his starting hole splits it.
+export const trapStart = (w, g) => Math.min(...w.rules.trap.holes.map((h) => playOrder(g.start).indexOf(h)));
+export const trapOpen = (w, g, at) => w.rules.on.trap && !g.out && firstSafe(w, g, at) <= trapStart(w, g);
 
 export function birdieResult(w, win, golferId) {
   const o = win.offers.find((x) => x.g === golferId);
@@ -67,7 +68,7 @@ export function scoreFan(w, e) {
     if (!s.g) return { g: null, toPar: 0, holes: 0, value: 0 };
     const r = recorded(w, w.golfers[s.g]).slice(s.from);
     const toPar = r.reduce((a, x) => a + x.toPar, 0);
-    return { g: s.g, from: s.from, toPar, holes: r.length, value: Math.max(0, -toPar) * c(R.lowFivePerStroke) };
+    return { g: s.g, from: s.from, toPar, holes: r.length, value: R.on.lowFive ? Math.max(0, -toPar) * c(R.lowFivePerStroke) : 0 };
   });
   const trapG = e.trap && w.golfers[e.trap];
   const trap = trapG ? trapResult(w, trapG) : { done: true, played: 0, toPar: 0, value: 0 };
@@ -125,6 +126,7 @@ export function leaderboard(w) {
 export function birdieOffers(w, at, rng = Math.random) {
   const B = w.rules.birdiesNext, rate = w.rules.course.birdieRate;
   let list = [];
+  if (!w.rules.on.birdies) return list;
   for (const g of Object.values(w.golfers)) {
     if (g.out || !teedOff(w, g, at)) continue;
     const i = firstSafe(w, g, at);
@@ -177,11 +179,11 @@ export function applySwap(e, goneId, inId, at, auto) {
   };
 }
 
-// Entry closes at the midpoint of the first tee time and the expected finish, rounded down to the minute.
+// Entry closes part way (normally half) from the first tee time to the expected finish, rounded down to the minute.
 export function entryCloses(rules, tees, weekend) {
   const first = Math.min(...tees);
-  const end = Math.max(...tees) + rules.finishAfterLastTeeMin[weekend ? 'weekend' : 'weekday'] * MIN;
-  return Math.floor((first + end) / 2 / MIN) * MIN;
+  const end = Math.max(...tees) + rules.finishAfterLastTeeMin[weekend ? 'weekend' : 'early'] * MIN;
+  return Math.floor((first + (end - first) * rules.late.closesAtPercent / 100) / MIN) * MIN;
 }
 
 // Returns an error message, or null if the picks are allowed at this moment.
@@ -194,21 +196,37 @@ export function checkPicks(w, p, at, late) {
   const out = gs.find((g) => g.out);
   if (out) return `${out.name} has withdrawn. Pick someone else.`;
   const all = Object.values(w.golfers);
-  const canWgl = (g) => !g.out && (!late || !teedOff(w, g, at));
+  const canWgl = (g) => w.rules.on.goesLow && !g.out && (!late || !teedOff(w, g, at));
   if (p.wgl == null) {
     if (all.some(canWgl)) return 'Pick who goes low.';
   } else {
     if (!p.team.includes(p.wgl)) return 'Your Who Goes Low golfer must be one of your five.';
+    if (!w.rules.on.goesLow) return 'There is no Who Goes Low pick this session.';
     if (!canWgl(w.golfers[p.wgl])) return `${w.golfers[p.wgl].name} has teed off. Pick another golfer to go low.`;
   }
-  const canTrap = (g) => !g.out && (!late || trapOpen(w, g, at));
+  const canTrap = (g) => w.rules.on.trap && !g.out && (!late || trapOpen(w, g, at));
   if (p.trap == null) {
     if (all.some(canTrap)) return `Name your ${w.rules.trap.name} golfer.`;
   } else {
     if (!p.team.includes(p.trap)) return `Your ${w.rules.trap.name} golfer must be one of your five.`;
+    if (!w.rules.on.trap) return `There is no ${w.rules.trap.name} pick this session.`;
     if (!canTrap(w.golfers[p.trap])) return `${w.golfers[p.trap].name} is too close to the ${w.rules.trap.name}. Pick another of your five.`;
   }
   const { min, max } = w.rules.guess;
   if (!Number.isInteger(p.guess) || p.guess < min || p.guess > max) return `Guess a whole number from ${min} to ${max}.`;
   return null;
+}
+
+// ---------- Tournament Champion: its own board, never part of a session score ----------
+export const sameName = (s) => String(s ?? '').normalize('NFKD').replace(/ø/gi, 'o').replace(/æ/gi, 'ae').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+// picks: [{ fan, name, golfer, guess, at, round, points }]. result: { winner, score } or null.
+// A fan's best correct pick counts. Points are never added together.
+export function championBoard(picks, result) {
+  if (!result) return [];
+  const miss = (p) => Math.abs(p.guess - result.score);
+  const better = (a, b) => b.points - a.points || miss(a) - miss(b) || a.at - b.at;
+  const best = {};
+  for (const p of picks) if (sameName(p.golfer) === sameName(result.winner) && (!best[p.fan] || better(p, best[p.fan]) < 0)) best[p.fan] = p;
+  return Object.values(best).sort(better).map((p, i) => ({ ...p, rank: i + 1, miss: miss(p) }));
 }

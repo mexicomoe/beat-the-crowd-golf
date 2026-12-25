@@ -1,8 +1,8 @@
 // The game server. It runs unchanged in three places: the hosted function, the tests,
 // and inside the browser for practice mode. The server's clock decides every deadline.
 import * as E from './engine.js';
-import { RULES } from './rules.js';
 import { buildSessions } from './field.js';
+import { mergeRules, mergeCourses, changes, checkRules, checkCourse } from './settings.js';
 
 const { MIN } = E;
 const MAX_FANS = 150;
@@ -27,6 +27,8 @@ async function isKeeper(req, { adminKey, store }) {
   return !!want && (await hash(String(req.key))) === want;
 }
 
+const live = (t) => Object.fromEntries(Object.entries(t || {}).filter(([, v]) => v)); // a removed row is saved as false
+
 async function open(store, id) {
   need(/^[\w-]{1,40}$/.test(id || ''), 'Session not found.');
   const [index, rows] = await Promise.all([store.load('index'), store.load(id)]);
@@ -34,9 +36,14 @@ async function open(store, id) {
   need(session, 'Session not found.');
   return {
     id, session, rules: session.rules,
-    golfers: rows.golfer || {}, scores: rows.score || {}, entries: rows.entry || {},
+    golfers: live(rows.golfer), scores: rows.score || {}, entries: rows.entry || {},
     windows: rows.window || {}, picks: rows.pick || {}, feedback: rows.feedback || {},
+    src: rows.src?.src, field: rows.field?.field?.list || [], fieldOut: live(rows.fieldOut),
   };
+}
+async function loadConfig(store) {
+  const c = await store.load('config');
+  return { rules: mergeRules(c.settings?.rules), courses: mergeCourses(c.course) };
 }
 const saveSession = (store, w) => store.put('index', 'session', w.id, w.session);
 const saveEntry = (store, w, e) => { w.entries[e.id] = e; return store.put(w.id, 'entry', e.id, e); };
@@ -99,7 +106,14 @@ function view(w, me, keeper, now) {
     next = now < first ? first : first + (Math.floor((now - first) / (B.everyMin * MIN)) + 1) * B.everyMin * MIN;
   }
   const lr = E.lowRound(w);
+  const Ch = w.rules.champion, champGone = e?.champ && w.fieldOut[E.sameName(e.champ.g)];
+  const champTee = champGone && w.field.find((f) => E.sameName(f.name) === E.sameName(e.champ.g))?.tee;
+  const champSwapBy = champGone && champGone.at < champTee ? Math.max(champTee, champGone.at + w.rules.swapMin * MIN) : null;
   const out = {
+    champion: Ch.on ? {
+      points: Ch.pays[S.round], pays: Ch.pays, out: !!champGone, swapBy: champSwapBy > now ? champSwapBy : null,
+      field: S.status === 'open' && (now < S.closes || champSwapBy > now) ? w.field.filter((f) => !w.fieldOut[E.sameName(f.name)]).map((f) => f.name) : [],
+    } : null,
     id: w.id, session: { ...S, rules: undefined }, rules: w.rules, golfers, board, next, low: lr.low, lowIds: lr.ids,
     lateStart: started && now < S.closes ? money(E.lateStart(w)) : null,
     window: cur ? {
@@ -107,18 +121,25 @@ function view(w, me, keeper, now) {
       canPick: !!e && (!e.late || cur.opened > e.at),
       offers: cur.offers.map((o) => ({ ...o, locked: E.offerLocked(w, cur, o.g, now) })),
     } : null,
-    me: e ? { ...e, start: money(e.start), score: scoreView(E.scoreFan(w, e)), feedback: !!w.feedback[e.id] } : null,
+    me: e ? { ...e, contact: undefined, start: money(e.start), score: scoreView(E.scoreFan(w, e)), feedback: !!w.feedback[e.id] } : null,
   };
   if (keeper) {
     const fans = Object.values(w.entries).filter((x) => !x.removed);
     out.keeper = {
       allDone: E.allDone(w),
       fans: fans.map((x) => ({ id: x.id, name: x.name, at: x.at, late: !!x.late, tookSec: x.tookSec })),
-      feedback: Object.values(w.feedback),
+      feedback: Object.values(w.feedback), field: w.field.map((f) => ({ ...f, out: !!w.fieldOut[E.sameName(f.name)] })),
       windows: wins.length, picks: Object.keys(w.picks).length,
     };
   }
   return out;
+}
+
+function championPick(w, c) {
+  const k = E.sameName(c?.g), f = k && w.field.find((x) => E.sameName(x.name) === k);
+  need(f, 'Pick who wins the tournament.');
+  need(!w.fieldOut[k], `${f.name} has withdrawn. Pick someone else.`);
+  return f.name;
 }
 
 const fan = {
@@ -139,11 +160,19 @@ const fan = {
     const p = { team: Array.isArray(req.team) ? req.team.map(String) : [], wgl: req.wgl ?? null, trap: req.trap ?? null, guess: req.guess };
     const bad = E.checkPicks(w, p, now, late);
     need(!bad, bad);
+    let champ = null;
+    if (w.rules.champion.on) {
+      const g = championPick(w, req.champ);
+      const guess = req.champ?.guess;
+      need(Number.isInteger(guess) && guess >= -50 && guess <= 30, 'Guess the winning score.');
+      // Changing the golfer or the guess is a new pick, so it gets a new time.
+      champ = { g, guess, at: old?.champ && old.champ.g === g && old.champ.guess === guess ? old.champ.at : now, contact: str(req.champ.contact, 80) };
+    }
     const took = Number(req.tookSec);
     await saveEntry(store, w, {
       id, name, late, start: late ? E.lateStart(w) : Math.round(w.rules.start * 100),
       team: p.team.map((g) => ({ g, from: late ? E.firstSafe(w, w.golfers[g], now) : 0 })),
-      wgl: p.wgl, trap: p.trap, guess: p.guess, at: old?.at ?? now,
+      wgl: p.wgl, trap: p.trap, guess: p.guess, champ, at: old?.at ?? now,
       tookSec: old?.tookSec ?? (took > 0 && took < 36000 ? Math.round(took) : null),
     });
   },
@@ -168,6 +197,14 @@ const fan = {
     need(g && g.group === out.group && E.canReplace(w, e, g, now), 'Pick a golfer from the same group who has not teed off.');
     await saveEntry(store, w, E.applySwap(e, out.id, g.id, now, false));
   },
+  // Only for a champion pick who withdrew before teeing off.
+  async champion(w, req, { store, now }) {
+    const e = w.entries[await fanId(req.code)], gone = e?.champ && w.fieldOut[E.sameName(e.champ.g)];
+    need(e && !e.removed && w.session.status === 'open' && gone, 'Your champion pick is locked.');
+    const tee = w.field.find((f) => E.sameName(f.name) === E.sameName(e.champ.g)).tee;
+    need(gone.at < tee && now < Math.max(tee, gone.at + w.rules.swapMin * MIN), 'The time to choose again has passed.');
+    await saveEntry(store, w, { ...e, champ: { ...e.champ, g: championPick(w, { g: req.golfer }), at: now } });
+  },
   async feedback(w, req, { store, now }) {
     const e = w.entries[await fanId(req.code)];
     need(e && w.session.status === 'final', 'You can answer after the session is final.');
@@ -175,6 +212,13 @@ const fan = {
     await store.put(w.id, 'feedback', e.id, f); w.feedback[e.id] = f;
   },
 };
+
+async function setFieldOut(store, w, name, at) {
+  const k = E.sameName(name);
+  if (!w.fieldOut[k] === !at) return;
+  await store.put(w.id, 'fieldOut', k, at ? { at } : false);
+  if (at) w.fieldOut[k] = { at }; else delete w.fieldOut[k];
+}
 
 const keeper = {
   async score(w, req, { store, now }) {
@@ -206,6 +250,14 @@ const keeper = {
       g.out = { at: now, teed: !!req.teed || E.recorded(w, g).length > 0, kind: req.kind === 'DQ' ? 'DQ' : 'WD' };
     }
     await store.put(w.id, 'golfer', g.id, g);
+    await setFieldOut(store, w, g.name, g.out && !g.out.teed ? now : null);
+  },
+  // A golfer who is in the tournament but not on the card. It matters only to champion picks.
+  async fieldOut(w, req, { store, now }) {
+    const f = w.field.find((x) => x.name === req.name);
+    need(f && w.session.status === 'open', 'Golfer not found.');
+    need(!Object.values(w.golfers).some((g) => E.sameName(g.name) === E.sameName(f.name)), 'He is on the card. Mark him out there.');
+    await setFieldOut(store, w, f.name, req.undo ? null : now);
   },
   async delay(w, req, { store, now }) {
     const m = Number(req.minutes), S = w.session;
@@ -214,6 +266,10 @@ const keeper = {
       if (g.out || E.teedOff(w, g, now)) continue;
       g.tee = Math.max(now, g.tee + m * MIN);
       await store.put(w.id, 'golfer', g.id, g);
+    }
+    if (w.field.length) {
+      w.field = w.field.map((f) => (f.tee > now ? { ...f, tee: Math.max(now, f.tee + m * MIN) } : f));
+      await store.put(w.id, 'field', 'field', { list: w.field });
     }
     if (now < S.firstTee) S.firstTee = Math.max(now, S.firstTee + m * MIN);
     S.closes += m * MIN; S.delayMin = (S.delayMin || 0) + m;
@@ -228,7 +284,8 @@ const keeper = {
   async publish(w, req, { store, now }) {
     need(w.session.status === 'draft', 'Already open.');
     need(now < w.session.closes, 'That session is in the past.');
-    w.session.status = 'open'; await saveSession(store, w);
+    w.session.status = 'open'; // its rules are locked from here on
+    await saveSession(store, w);
   },
   async hide(w, req, { store }) { w.session.hidden = true; await saveSession(store, w); },
   async final(w, req, { store, now }) {
@@ -247,14 +304,88 @@ const keeper = {
   },
 };
 
-async function create(req, { store, now, rng }) {
-  const { errors, sessions } = buildSessions(req.text, req.date, RULES);
+// Builds cards from a pasted list. keep = the session id each part should be saved under, when remaking a draft.
+async function build(src, { rules, courses }, store, now, rng, keep) {
+  const course = courses[src.course];
+  need(course, 'Choose the course.');
+  const { errors, sessions } = buildSessions(src, rules, course);
   need(!errors.length, errors.slice(0, 6).join('\n'));
+  const jobs = [];
   for (const s of sessions) {
-    const id = `${s.session.date}-${s.session.part}-${Math.floor(rng() * 36 ** 4).toString(36).padStart(4, '0')}`;
-    for (const g of Object.values(s.golfers)) await store.put(id, 'golfer', g.id, g);
-    await store.put('index', 'session', id, { ...s.session, id, createdAt: now });
+    if (keep && s.part !== keep.part) continue;
+    const id = keep?.id || `${src.date}-${s.part}-${Math.floor(rng() * 36 ** 4).toString(36).padStart(4, '0')}`;
+    jobs.push(async () => {
+      const old = (await store.load(id)).golfer || {};
+      for (const k of new Set([...Object.keys(old), ...Object.keys(s.golfers)])) await store.put(id, 'golfer', k, s.golfers[k] || false);
+      await store.put(id, 'src', 'src', src);
+      await store.put(id, 'field', 'field', { list: s.field });
+      await store.put('index', 'session', id, { ...s.session, id, event: src.event, createdAt: now });
+    });
   }
+  return jobs;
+}
+const drafts = async (store) => Object.values((await store.load('index')).session || {}).filter((s) => s.status === 'draft' && !s.hidden);
+// Sessions that aren't open yet follow the new settings. If one can't, nothing is saved.
+async function remake(config, { store, now, rng }) {
+  const jobs = [];
+  for (const d of await drafts(store)) jobs.push(...await build((await store.load(d.id)).src.src, config, store, now, rng, d));
+  return jobs;
+}
+
+// Scorekeeper actions that belong to no single session.
+const office = {
+  async create(req, { store, now, rng }) {
+    const name = str(req.event, 40);
+    need(name.length >= 3, 'Name the tournament.');
+    const event = `${String(req.date).slice(0, 4)}-${E.sameName(name)}`.slice(0, 60);
+    const src = { text: String(req.text || '').slice(0, 30000), date: req.date, round: Number(req.round), split: !!req.split, course: String(req.course), event };
+    const jobs = await build(src, await loadConfig(store), store, now, rng);
+    if (!(await store.load('index')).event?.[event]) await store.put('index', 'event', event, { id: event, name });
+    for (const j of jobs) await j();
+  },
+  async saveRules(req, ctx) {
+    const { error, rules } = checkRules(req.rules || {});
+    need(!error, error);
+    const jobs = await remake({ ...await loadConfig(ctx.store), rules }, ctx);
+    await ctx.store.put('config', 'settings', 'rules', changes(rules));
+    for (const j of jobs) await j();
+  },
+  async saveCourse(req, ctx) {
+    const { error, course } = checkCourse(req.course);
+    need(!error, error);
+    const config = await loadConfig(ctx.store);
+    config.courses[course.id] = course;
+    const jobs = await remake(config, ctx);
+    await ctx.store.put('config', 'course', course.id, course);
+    for (const j of jobs) await j();
+  },
+  async settle(req, { store, now }) {
+    const ev = (await store.load('index')).event?.[req.event];
+    need(ev, 'Tournament not found.');
+    if (req.undo) return store.put('index', 'event', ev.id, { ...ev, winner: null, score: null, settledAt: null });
+    const winner = str(req.winner, 40), score = req.score;
+    need(winner, 'Choose the winner.');
+    need(Number.isInteger(score) && score >= -50 && score <= 30, 'Enter the winning score to par, such as -17.');
+    await store.put('index', 'event', ev.id, { ...ev, winner, score, settledAt: now });
+  },
+};
+
+// The Tournament Champion board gathers picks from every session of one tournament.
+async function champions(eventId, index, store, me, isK, now) {
+  const ev = index.event?.[eventId];
+  if (!ev) return null;
+  const list = Object.entries(index.session || {}).filter(([, s]) => s.event === eventId && !s.hidden && !['draft', 'cancelled'].includes(s.status) && s.rules.champion.on);
+  const picks = (await Promise.all(list.map(async ([id, s]) => Object.values((await store.load(id)).entry || {}).filter((e) => e.champ && !e.removed)
+    .map((e) => ({ fan: e.id, name: e.name, golfer: e.champ.g, guess: e.champ.guess, at: e.champ.at, contact: e.champ.contact, round: s.round, session: s.name, points: s.rules.champion.pays[s.round], locked: now >= s.firstTee }))))).flat();
+  const result = ev.settledAt ? { winner: ev.winner, score: ev.score } : null;
+  const show = ({ fan: f, contact, ...p }) => ({ ...p, me: f === me, ...(isK ? { contact } : {}) });
+  const votes = {};
+  for (const p of picks) if (p.locked) votes[p.golfer] = (votes[p.golfer] || 0) + 1;
+  return {
+    id: ev.id, name: ev.name, result, fans: new Set(picks.map((p) => p.fan)).size,
+    mine: picks.filter((p) => p.fan === me).sort((a, b) => a.at - b.at).map(show),
+    votes: Object.entries(votes).sort((a, b) => b[1] - a[1]).slice(0, 10), board: E.championBoard(picks, result).map(show),
+  };
 }
 
 // One request in, one answer out. ctx = { store, now, rng, adminKey }
@@ -267,24 +398,31 @@ export async function handle(req, ctx) {
     if (req.key) need(isK, 'That scorekeeper link is not right.');
     const [, kAct] = act.match(/^keeper\.(\w+)$/) || [];
     if (kAct) need(isK, 'Only the scorekeeper can do that.');
-    if (kAct === 'create') await create(req, ctx);
+    const global = kAct && Object.hasOwn(office, kAct);
+    if (global) await office[kAct](req, ctx);
     let detail = null;
     if (req.session) {
       const w = await open(ctx.store, req.session);
       need(isK || (w.session.status !== 'draft' && !w.session.hidden), 'Session not found.');
       await tick(w, ctx);
       const table = kAct ? keeper : fan, name = kAct || act;
-      if (name !== 'state' && name !== 'create') {
+      if (name !== 'state' && !global) {
         need(Object.hasOwn(table, name), 'Unknown action.');
         await table[name](w, req, ctx);
       }
       detail = view(w, req.code ? await fanId(req.code) : null, isK, ctx.now);
     }
-    const index = (await ctx.store.load('index')).session || {};
-    const sessions = Object.entries(index).filter(([, s]) => !s.hidden && (isK || s.status !== 'draft'))
-      .map(([id, s]) => ({ id, name: s.name, date: s.date, firstTee: s.firstTee, closes: s.closes, status: s.status }))
+    const index = await ctx.store.load('index');
+    const sessions = Object.entries(index.session || {}).filter(([, s]) => !s.hidden && (isK || s.status !== 'draft'))
+      .map(([id, s]) => ({ id, name: s.name, date: s.date, firstTee: s.firstTee, closes: s.closes, status: s.status, round: s.round, event: index.event?.[s.event]?.name, course: s.rules.course.name }))
       .sort((a, b) => a.firstTee - b.firstTee);
-    return { ok: true, now: ctx.now, sessions, detail };
+    const out = { ok: true, now: ctx.now, sessions, detail };
+    if (detail && detail.champion && req.champions) out.champions = await champions(detail.session.event, index, ctx.store, req.code ? await fanId(req.code) : null, isK, ctx.now);
+    if (isK && req.config) {
+      out.config = await loadConfig(ctx.store);
+      out.events = Object.values(index.event || {}).map((x) => x.name);
+    }
+    return out;
   } catch (err) {
     if (err instanceof Oops) return { ok: false, now: ctx.now, error: err.message };
     throw err;

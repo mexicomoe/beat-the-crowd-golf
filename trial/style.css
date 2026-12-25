@@ -11,7 +11,7 @@ html,body{margin:0;height:100%}
 body{font:400 16px/1.45 Inter,system-ui,sans-serif;color:var(--ink);background:var(--deep);-webkit-font-smoothing:antialiased;-webkit-tap-highlight-color:transparent}
 #app{max-width:520px;margin:0 auto;height:100dvh;display:flex;flex-direction:column;background:var(--parch)}
 .boot{margin:auto;color:var(--muted)}
-button,input,textarea{font:inherit;color:inherit}
+button,input,textarea,select{font:inherit;color:inherit}
 button{cursor:pointer;touch-action:manipulation}
 button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid var(--gold);outline-offset:1px}
 header{background:var(--deep);color:#fff;padding:calc(10px + env(safe-area-inset-top)) 16px 10px;display:flex;align-items:center;gap:10px;min-height:56px}
@@ -33,7 +33,7 @@ p{margin:0 0 12px}.muted{color:var(--muted);font-size:14.5px}.center{text-align:
 .tag{font:600 14px var(--cond);color:var(--water-deep)}.tag.live{color:var(--good)}
 .link{background:none;border:0;padding:10px 0;color:var(--water-deep);text-decoration:underline;font-size:15px}
 label{display:block;font-weight:600;margin:14px 0 6px}
-input,textarea{width:100%;font-size:17px;padding:13px;border-radius:12px;border:1.5px solid var(--line);background:#fff}
+input,textarea,select{width:100%;font-size:17px;padding:13px;border-radius:12px;border:1.5px solid var(--line);background:#fff}
 textarea{min-height:190px;font-size:16px;line-height:1.4}
 /* picking */
 .steps{display:flex;gap:6px;margin:0 0 14px}.steps i{height:5px;flex:1;border-radius:3px;background:var(--line)}.steps i.on{background:var(--water)}
@@ -48,6 +48,10 @@ textarea{min-height:190px;font-size:16px;line-height:1.4}
 .guess button{width:58px;height:58px;border-radius:14px;border:1.5px solid var(--line);background:#fff;font:700 28px var(--cond)}
 .guess b{font:700 54px/1 var(--cond);min-width:80px;text-align:center}
 .foot{position:sticky;bottom:-28px;background:var(--parch);padding:6px 0 calc(16px + env(safe-area-inset-bottom));margin:12px 0 -28px}
+.g.wide{display:block;width:100%;margin-bottom:8px;min-height:60px}
+.hint{margin:5px 0 0}.four{gap:8px}.four input{padding:12px 8px;text-align:center}.card label{margin-top:8px}.card .row+.btn{margin-bottom:0}
+.grid6{display:grid;grid-template-columns:repeat(6,1fr);gap:6px}.grid6 label{margin:4px 0 2px;text-align:center;font:500 14px var(--cond);color:var(--muted)}.grid6 input{padding:11px 2px;text-align:center;font-size:16px}
+.tie{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:8px;padding:8px 14px;min-height:52px}
 /* watching */
 .score{display:flex;align-items:flex-end;justify-content:space-between;margin:2px 0 14px}
 .score b{font:700 62px/.95 var(--cond);font-variant-numeric:tabular-nums}

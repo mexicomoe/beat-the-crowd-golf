@@ -1,7 +1,8 @@
 // Turns a pasted list of golfers into one or two sessions.
 // One golfer per line: name, tee time, starting hole, rank, tiebreak rank (optional).
 // Put * in front of the defending champion.
-import { MIN, entryCloses } from './engine.js';
+import { entryCloses } from './engine.js';
+import { sessionRules } from './settings.js';
 
 // Milliseconds for a wall-clock time in the course's own time zone.
 export function localTime(date, minutes, tz) {
@@ -28,10 +29,13 @@ export function parseClock(s) {
 
 const num = (s) => (/^e$/i.test(s) ? 0 : /^[+-]?\d+(\.\d+)?$/.test(s) ? Number(s) : null);
 
-export function buildSessions(text, date, rules) {
-  const errors = [], rows = [], tz = rules.course.timezone;
+// req = { text, date, round: 1 to 4, split: true for a morning and an afternoon session }
+export function buildSessions(req, allRules, course) {
+  const errors = [], rows = [], tz = course.timezone, { date, round } = req;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '') || Number.isNaN(Date.parse(date))) return { errors: ['Choose the date.'], sessions: [] };
-  String(text || '').split(/\r?\n/).forEach((line, i) => {
+  if (![1, 2, 3, 4].includes(round)) return { errors: ['Choose the round.'], sessions: [] };
+  const rules = sessionRules(allRules, course, round);
+  String(req.text || '').split(/\r?\n/).forEach((line, i) => {
     if (!line.trim()) return;
     const p = line.split(/\t|,/).map((x) => x.trim().replace('\u2212', '-'));
     const champ = p[0].startsWith('*');
@@ -46,14 +50,14 @@ export function buildSessions(text, date, rules) {
   if (rows.filter((r) => r.champ).length > 1) errors.push('Only one golfer can be marked * as defending champion.');
   if (errors.length) return { errors, sessions: [] };
 
-  const day = new Date(`${date}T12:00:00Z`).getUTCDay();
-  const weekend = day === 0 || day === 6;
-  const dayName = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][day];
+  const dayName = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][new Date(`${date}T12:00:00Z`).getUTCDay()];
   const cut = parseClock(rules.split.lastMorningTee);
-  const parts = rules.split.on && !weekend
+  const parts = req.split
     ? [['am', `${dayName} morning`, rows.filter((r) => r.mins <= cut)], ['pm', `${dayName} afternoon`, rows.filter((r) => r.mins > cut)]]
     : [['day', dayName, rows]];
   const size = Object.values(rules.groups).reduce((a, b) => a + b, 0);
+  // Everyone in the list can be picked as Tournament Champion, on the card or not.
+  const field = rows.map((r) => ({ name: r.name, tee: localTime(date, r.mins, tz) })).sort((a, b) => a.name.localeCompare(b.name));
   const sessions = [];
   for (const [part, name, list] of parts) {
     if (!list.length) continue;
@@ -68,10 +72,9 @@ export function buildSessions(text, date, rules) {
       const r = card[i], id = `g${i + 1}`;
       golfers[id] = { id, name: r.name, group, rank: i + 1, tee: localTime(date, r.mins, tz), start: r.start, champ: r.champ || undefined };
     }
-    // Session times come from everyone who tees off in it, not only the 15 on the card.
+    // Session times come from everyone who tees off in it, not only the golfers on the card.
     const tees = list.map((r) => localTime(date, r.mins, tz));
-    sessions.push({ part, session: { date, part, name, firstTee: Math.min(...tees), closes: entryCloses(rules, tees, weekend), status: 'draft', rules }, golfers });
+    sessions.push({ part, field, golfers, session: { date, round, part, name, firstTee: Math.min(...tees), closes: entryCloses(rules, tees, round >= 3), status: 'draft', rules } });
   }
   return { errors, sessions: errors.length ? [] : sessions };
 }
-export { MIN };

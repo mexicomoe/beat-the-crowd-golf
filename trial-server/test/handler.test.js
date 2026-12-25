@@ -1,29 +1,32 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { RULES } from '../../trial/rules.js';
+import { mergeRules } from '../../trial/settings.js';
+import { COURSES } from '../../trial/courses.js';
 import { handle, memoryStore } from '../../trial/handler.js';
 import { playOrder, MIN } from '../../trial/engine.js';
 import { localTime, parseClock } from '../../trial/field.js';
 
-const at = (s) => localTime('2027-02-25', parseClock(s), RULES.course.timezone);
+const at = (s) => localTime('2027-02-25', parseClock(s), COURSES['pga-national'].timezone);
 const KEY = 'secret-key';
 const TEES = ['6:45', '6:45', '6:56', '6:56', '7:07', '7:07', '7:18', '7:18', '7:29', '7:40', '7:51', '8:02', '8:13', '8:24', '8:33'];
 const LIST = TEES.map((t, i) => `Golfer ${i + 1}, ${t}, ${i % 2 ? 10 : 1}, ${i + 1}`).join('\n');
+export const DAY = { date: '2027-02-25', text: LIST, round: 1, split: true, course: 'pga-national', event: 'Cognizant Classic' };
 const code = (n) => `CODE${String(n).padStart(6, '0')}`;
 
 export async function setup(store = memoryStore()) {
   const T = { now: at('6:00'), store };
-  const raw = (req) => handle(req, { store, now: T.now, rng: () => 0.5, adminKey: KEY });
+  let seed = 0;
+  const raw = (req) => handle(req, { store, now: T.now, rng: () => (seed = (seed + 0.137) % 1), adminKey: KEY });
   const ok = async (req) => { const r = await raw(req); assert.equal(r.error, undefined); return r; };
   const bad = async (req, re) => { const r = await raw(req); assert.equal(r.ok, false); assert.match(r.error, re); };
-  let r = await ok({ action: 'keeper.create', key: KEY, date: '2027-02-25', text: LIST });
+  let r = await ok({ action: 'keeper.create', key: KEY, ...DAY });
   T.sid = r.sessions[0].id;
   T.fan = (n, action, x = {}) => ({ action, session: T.sid, code: code(n), ...x });
   T.keep = (action, x = {}) => ({ action: `keeper.${action}`, session: T.sid, key: KEY, ...x });
   T.picks = (n, x = {}) => T.fan(n, 'enter', { name: `Team ${n}`, team: ['g1', 'g4', 'g5', 'g10', 'g11'], wgl: 'g1', trap: 'g4', guess: 66, tookSec: 50, ...x });
   return Object.assign(T, { ok, bad, raw });
 }
-const par = (h) => RULES.course.pars[h - 1];
+const par = (h) => COURSES['pga-national'].pars[h - 1];
 
 test('drafts are private and only the scorekeeper key opens them', async () => {
   const T = await setup();
@@ -39,7 +42,7 @@ test('drafts are private and only the scorekeeper key opens them', async () => {
 test('entries: edit until the first tee time, then locked; late rules; close at halfway', async () => {
   const T = await setup(); await T.ok(T.keep('publish'));
   await T.ok(T.picks(1)); await T.ok(T.picks(1, { guess: 64 }));
-  await T.bad(T.picks(2, { name: 'team 1' }), /taken/); await T.bad(T.picks(2, { team: ['g1', 'g2', 'g5', 'g10', 'g11'] }), /Group A/);
+  await T.bad(T.picks(2, { name: 'team 1' }), /taken/); await T.bad(T.picks(2, { team: ['g1', 'g2', 'g5', 'g10', 'g11'] }), /Group/);
   await T.bad(T.picks(2, { trap: 'g6' }), /one of your five/); await T.bad(T.picks(2, { guess: 90 }), /55 to 80/);
   const other = await T.ok(T.fan(9, 'state')); assert.equal(other.detail.me, null);
   assert.ok(!('wglPick' in other.detail.board[0])); assert.ok(!JSON.stringify(other).includes('CODE000001'));
@@ -138,4 +141,50 @@ test('the scorekeeper key can be checked from a stored fingerprint', async () =>
   await store.put('config', 'secret', 'keeper', { hash: createHash('sha256').update('abc').digest('hex') });
   assert.equal((await handle(req, { store, now: 1 })).ok, true);
   assert.equal((await handle({ ...req, key: 'abd' }, { store, now: 1 })).ok, false);
+});
+
+test('settings change drafts, never open sessions, and a bad change saves nothing', async () => {
+  const T = await setup(), rules = mergeRules(); rules.start = 80;
+  const cfg = async () => (await T.ok({ action: 'state', key: KEY, config: true })).config;
+  await T.bad({ action: 'keeper.saveRules', rules }, /Only the scorekeeper/);
+  await T.ok({ action: 'keeper.saveRules', key: KEY, rules }); assert.equal((await cfg()).rules.start, 80);
+  assert.equal((await T.ok(T.keep('publish'))).detail.rules.start, 80);
+  rules.start = 90; await T.ok({ action: 'keeper.saveRules', key: KEY, rules });
+  assert.equal((await T.ok(T.fan(1, 'state'))).detail.rules.start, 80);
+  await T.ok({ action: 'keeper.create', key: KEY, ...DAY });
+  rules.start = 70; rules.groups[1].size = [20, 12, 12, 12];
+  await T.bad({ action: 'keeper.saveRules', key: KEY, rules }, /needs at least 23/); assert.equal((await cfg()).rules.start, 90);
+  rules.groups[1].size = [8, 12, 12, 12]; await T.ok({ action: 'keeper.saveRules', key: KEY, rules });
+  const d = (await T.ok({ action: 'state', key: KEY })).sessions.find((s) => s.status === 'draft');
+  assert.equal((await T.ok({ action: 'state', key: KEY, session: d.id })).detail.golfers.length, 11);
+  assert.ok(!JSON.stringify(await T.ok({ action: 'state', session: T.sid })).includes('config'));
+});
+
+test('another course: its own pars, time zone and stretch', async () => {
+  const T = await setup();
+  await T.ok({ action: 'keeper.saveCourse', key: KEY, course: { ...COURSES['tpc-scottsdale'], name: 'My Scottsdale', trap: { name: 'Party Holes', holes: [15, 16, 17] } } });
+  const r = await T.ok({ action: 'keeper.create', key: KEY, ...DAY, date: '2027-02-11', course: 'tpc-scottsdale', event: 'WM Phoenix Open' });
+  const s = r.sessions.find((x) => x.course === 'My Scottsdale'); assert.equal(s.event, 'WM Phoenix Open'); assert.equal(new Date(s.firstTee).toISOString(), '2027-02-11T13:45:00.000Z');
+  assert.deepEqual((await T.ok({ action: 'state', key: KEY, session: s.id })).detail.rules.trap.holes, [15, 16, 17]);
+  await T.bad({ action: 'keeper.create', key: KEY, ...DAY, course: 'nowhere' }, /Choose the course/);
+});
+
+test('Tournament Champion across two rounds', async () => {
+  const T = await setup(), rules = mergeRules(); rules.champion.on = true;
+  await T.ok({ action: 'keeper.saveRules', key: KEY, rules }); await T.ok(T.keep('publish'));
+  await T.bad(T.picks(1), /who wins/); await T.bad(T.picks(1, { champ: { g: 'Nobody', guess: -10 } }), /who wins/);
+  const pick = (g, guess) => ({ champ: { g, guess, contact: '555-0100' } });
+  await T.ok(T.picks(1, pick('Golfer 15', -12))); await T.ok(T.picks(2, pick('Golfer 3', -14)));
+  await T.ok(T.keep('withdraw', { golfer: 'g15' }));                                     // tees off 8:33
+  await T.ok(T.fan(1, 'champion', { golfer: 'Golfer 3' })); await T.bad(T.fan(2, 'champion', { golfer: 'Golfer 4' }), /locked/);
+  const r2 = await T.ok({ action: 'keeper.create', key: KEY, ...DAY, date: '2027-02-26', round: 2 });
+  const two = r2.sessions.find((s) => s.round === 2).id; await T.ok({ ...T.keep('publish'), session: two });
+  await T.ok({ ...T.picks(3, pick('Golfer 3', -17)), session: two }); await T.ok({ ...T.picks(2, pick('Golfer 9', -17)), session: two });
+  const ev = r2.sessions.find((s) => s.round === 2) && (await T.ok({ action: 'state', key: KEY, session: two })).detail.session.event;
+  await T.bad({ action: 'keeper.settle', key: KEY, event: ev, winner: 'Golfer 3', score: 'x' }, /winning score/);
+  await T.ok({ action: 'keeper.settle', key: KEY, event: ev, winner: 'Golfer 3', score: -17 });
+  const c = (await T.ok({ ...T.fan(2, 'state'), champions: true })).champions;
+  assert.deepEqual(c.board.map((x) => [x.name, x.points, x.miss]), [['Team 2', 5, 3], ['Team 1', 5, 5], ['Team 3', 3, 0]]);
+  assert.equal(c.mine.length, 2); assert.ok(!JSON.stringify(c).includes('555-0100'));
+  assert.ok(JSON.stringify((await T.ok({ action: 'state', key: KEY, session: two, champions: true })).champions.board).includes('555-0100'));
 });
