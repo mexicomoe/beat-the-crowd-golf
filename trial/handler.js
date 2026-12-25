@@ -455,6 +455,7 @@ const office = {
     const id = `replay-${Math.floor(now / 1000).toString(36)}-${Math.floor(rng() * 36 ** 4).toString(36).padStart(4, '0')}`;
     for (const [k, g] of Object.entries(r.golfers)) { await store.put(id, 'golfer', k, g); await store.put(id, 'truth', k, r.truth[k]); }
     await store.put('index', 'session', id, { ...r.session, id, createdAt: now });
+    return id;
   },
   async saveRules(req, ctx) {
     const { error, rules } = checkRules(req.rules || {});
@@ -516,6 +517,9 @@ async function champions(eventId, index, store, me, isK, now) {
   };
 }
 
+// A replay is over a minute after its last score, even if no phone was open to see it. It leaves the list two hours later.
+const endOf = (s) => s.firstTee + (s.replay.minutes + 1) * MIN;
+
 // One request in, one answer out. ctx = { store, now, rng, adminKey }
 export async function handle(req, ctx) {
   ctx = { rng: Math.random, ...ctx };
@@ -527,7 +531,7 @@ export async function handle(req, ctx) {
     const [, kAct] = act.match(/^keeper\.(\w+)$/) || [];
     if (kAct) need(isK, 'Only the scorekeeper can do that.');
     const global = kAct && Object.hasOwn(office, kAct);
-    if (global) await office[kAct](req, ctx);
+    const made = global ? await office[kAct](req, ctx) : null;
     let detail = null;
     if (req.session) {
       const w = await open(ctx.store, req.session);
@@ -549,10 +553,10 @@ export async function handle(req, ctx) {
       }
     }
     const index = await ctx.store.load('index');
-    const sessions = Object.entries(index.session || {}).filter(([, s]) => !s.hidden && (isK || s.status !== 'draft'))
-      .map(([id, s]) => ({ id, name: s.name, date: s.date, firstTee: s.firstTee, closes: s.closes, status: s.status, round: s.round, eventId: s.event, event: s.replay ? 'A real past session in fast-forward' : index.event?.[s.event]?.name, replay: !!s.replay, course: s.rules.course.name }))
+    const sessions = Object.entries(index.session || {}).filter(([, s]) => !s.hidden && (isK || s.status !== 'draft') && !(s.replay && ctx.now > endOf(s) + 120 * MIN))
+      .map(([id, s]) => ({ id, name: s.name, date: s.date, firstTee: s.firstTee, closes: s.closes, status: s.replay && s.status === 'open' && ctx.now > endOf(s) ? 'final' : s.status, round: s.round, eventId: s.event, event: s.replay ? 'A real past session in fast-forward' : index.event?.[s.event]?.name, replay: !!s.replay, course: s.rules.course.name }))
       .sort((a, b) => a.firstTee - b.firstTee);
-    const out = { ok: true, now: ctx.now, sessions, detail };
+    const out = { ok: true, now: ctx.now, sessions, detail, ...(act === 'keeper.replay' ? { made } : {}) };
     if (detail && detail.champion && req.champions) out.champions = await champions(detail.session.event, index, ctx.store, ctx.me, isK, ctx.now);
     if (isK && req.config) {
       out.config = await loadConfig(ctx.store);
