@@ -130,3 +130,12 @@ test('a whole morning session, start to finish', async () => {
   assert.equal((await T.ok({ action: 'state', session: T.sid, key: KEY })).detail.keeper.feedback.length, 1);
   assert.ok(JSON.stringify(r).length < 40000, 'answer stays small');
 });
+
+test('the scorekeeper key can be checked from a stored fingerprint', async () => {
+  const store = memoryStore(), req = { action: 'state', key: 'abc' };
+  assert.equal((await handle(req, { store, now: 1 })).ok, false);
+  const { createHash } = await import('node:crypto');
+  await store.put('config', 'secret', 'keeper', { hash: createHash('sha256').update('abc').digest('hex') });
+  assert.equal((await handle(req, { store, now: 1 })).ok, true);
+  assert.equal((await handle({ ...req, key: 'abd' }, { store, now: 1 })).ok, false);
+});

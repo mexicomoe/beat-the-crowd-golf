@@ -20,9 +20,11 @@ async function fanId(code) {
   need(k.length === 10, 'That code should be 10 letters and numbers.');
   return (await hash(`btc:${k}`)).slice(0, 20);
 }
-async function isKeeper(req, adminKey) {
-  if (!adminKey || !req.key) return false;
-  return (await hash(String(req.key))) === (await hash(adminKey));
+// The hosted server keeps only the fingerprint of the scorekeeper key, in its database.
+async function isKeeper(req, { adminKey, store }) {
+  if (!req.key) return false;
+  const want = adminKey ? await hash(adminKey) : (await store.load('config')).secret?.keeper?.hash;
+  return !!want && (await hash(String(req.key))) === want;
 }
 
 async function open(store, id) {
@@ -260,7 +262,7 @@ export async function handle(req, ctx) {
   ctx = { rng: Math.random, ...ctx };
   try {
     need(req && typeof req === 'object', 'Bad request.');
-    const isK = await isKeeper(req, ctx.adminKey);
+    const isK = await isKeeper(req, ctx);
     const act = String(req.action || 'state');
     if (req.key) need(isK, 'That scorekeeper link is not right.');
     const [, kAct] = act.match(/^keeper\.(\w+)$/) || [];

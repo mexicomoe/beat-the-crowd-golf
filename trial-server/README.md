@@ -12,17 +12,19 @@ The game people play is in `trial/`. This folder holds the part that lets phones
 | `trial/app.js` | The screens |
 | `trial/config.js` | The address of the hosted server. Empty means practice only |
 | `trial-server/schema.sql` | The one database table |
-| `trial-server/store.js`, `functions/api/index.ts` | Connects the game server to a Supabase database |
+| `trial-server/server.js`, `store.js`, `functions/api/index.ts` | Connects the game server to a Supabase database |
 
 Run the tests with `npm test`. They include both worked scores from the rules document (72.75 and 75.95) and a full morning session.
 
-## Turning on real sessions
+## How real sessions are hosted
 
-1. Create a Supabase project and run `schema.sql`.
-2. Set the secret `BTC_SCOREKEEPER_KEY` to a long random string (letters, numbers, `-` and `_`). Never put it in this repository, which is public.
-3. Deploy the function `api` with JWT checking off. Phones have no login, and the function does its own checks.
-4. Put the function's address in `trial/config.js`, and raise the version in `trial/sw.js`.
-5. The scorekeeper opens `…/trial/#keeper=THE_KEY` once on their phone.
+The Supabase project is `btc-golf-trial`.
+
+- **Database:** `schema.sql`.
+- **Scorekeeper key:** only its SHA-256 fingerprint is stored, in the row `config / secret / keeper` as `{"hash": "..."}`. Never put the key in this repository, which is public. To change it, replace the fingerprint.
+- **Server:** the function `api`, with JWT checking off because phones have no login and the server does its own checks. Deploy `functions/api/index.ts` with `COMMIT` replaced by the commit to run. **A change to the rules or the server needs a new deploy**, not only a merge.
+- **App:** `trial/config.js` holds the function's address.
+- **Scorekeeper's phone:** open `…/trial/#keeper=THE_KEY` once.
 
 A free Supabase project pauses after 7 days without use, so open it again the week of the trial.
 

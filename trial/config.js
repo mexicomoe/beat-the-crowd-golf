@@ -1,3 +1,3 @@
-// The address of the hosted game server. Empty means it isn't set up yet, and only practice mode works.
-export const API_URL = '';
+// The address of the hosted game server.
+export const API_URL = 'https://nlbwhfaphuemndrtwbfh.supabase.co/functions/v1/api';
 export const APP_URL = 'https://mexicomoe.github.io/beat-the-crowd-golf/trial/';
