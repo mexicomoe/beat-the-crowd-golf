@@ -1,0 +1,465 @@
+// The game server. It runs unchanged in three places: the hosted function, the tests,
+// and inside the browser for practice mode. The server's clock decides every deadline.
+import * as E from './engine.js';
+import { buildSessions } from './field.js';
+import { mergeRules, mergeCourses, changes, checkRules, checkCourse } from './settings.js';
+
+const { MIN } = E;
+const MAX_FANS = 150;
+class Oops extends Error {}
+const need = (ok, msg) => { if (!ok) throw new Oops(msg); };
+const str = (s, n) => String(s ?? '').replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
+
+async function hash(s) {
+  const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+  return [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join('');
+}
+// A fan is known only by the code on their phone. We store its fingerprint, never the code.
+async function fanId(code) {
+  const k = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  need(k.length === 10, 'That code should be 10 letters and numbers.');
+  return (await hash(`btc:${k}`)).slice(0, 20);
+}
+// The hosted server keeps only the fingerprint of the scorekeeper key, in its database.
+async function isKeeper(req, { adminKey, store }) {
+  if (!req.key) return false;
+  const want = adminKey ? await hash(adminKey) : (await store.load('config')).secret?.keeper?.hash;
+  return !!want && (await hash(String(req.key))) === want;
+}
+
+const live = (t) => Object.fromEntries(Object.entries(t || {}).filter(([, v]) => v)); // a removed row is saved as false
+
+async function open(store, id) {
+  need(/^[\w-]{1,40}$/.test(id || ''), 'Session not found.');
+  const [index, rows] = await Promise.all([store.load('index'), store.load(id)]);
+  const session = index.session?.[id];
+  need(session, 'Session not found.');
+  return {
+    id, session, rules: session.rules,
+    golfers: live(rows.golfer), scores: rows.score || {}, entries: rows.entry || {},
+    windows: rows.window || {}, picks: rows.pick || {}, feedback: rows.feedback || {},
+    src: rows.src?.src, field: rows.field?.field?.list || [], fieldOut: live(rows.fieldOut),
+  };
+}
+async function loadConfig(store) {
+  const c = await store.load('config');
+  return { rules: mergeRules(c.settings?.rules), courses: mergeCourses(c.course) };
+}
+const saveSession = (store, w) => store.put('index', 'session', w.id, w.session);
+const saveEntry = (store, w, e) => { w.entries[e.id] = e; return store.put(w.id, 'entry', e.id, e); };
+
+// Work that is due because time has passed. Any phone's request can trigger it, and running it twice is harmless.
+async function tick(w, { store, now, rng }) {
+  if (w.session.status !== 'open') return;
+  const gone = Object.values(w.golfers).filter((g) => g.out && !g.out.teed)
+    .map((g) => ({ g, due: E.swapDeadline(w, g) })).filter((x) => x.due <= now).sort((a, b) => a.due - b.due || a.g.rank - b.g.rank);
+  for (const { g, due } of gone) {
+    for (const e of Object.values(w.entries)) {
+      if (e.removed || !e.team.some((s) => s.g === g.id)) continue;
+      await saveEntry(store, w, E.applySwap(e, g.id, E.autoReplacement(w, e, g, due)?.id ?? null, now, true));
+    }
+  }
+  const B = w.rules.birdiesNext;
+  const k = Math.floor((now - w.session.firstTee - B.firstAfterMin * MIN) / (B.everyMin * MIN));
+  if (k < 0 || w.session.suspended) return;
+  const id = String(k).padStart(2, '0');
+  const due = w.session.firstTee + (B.firstAfterMin + k * B.everyMin) * MIN;
+  if (w.windows[id] || now - due >= B.openMin * MIN) return;
+  const offers = E.birdieOffers(w, now, rng);
+  const win = { id, opened: now, closes: now + B.openMin * MIN, offers };
+  if (await store.put(w.id, 'window', id, win, true)) w.windows[id] = win;
+  else w.windows[id] = (await store.load(w.id)).window[id]; // another phone got there first
+}
+
+const money = (x) => x / 100;
+function scoreView(s) {
+  return {
+    total: money(s.total), wgl: money(s.wgl), lowFive: money(s.lowFive), birdies: money(s.birdies),
+    trap: { ...s.trap, value: money(s.trap.value) },
+    five: s.five.map((f) => ({ ...f, value: money(f.value) })),
+    calls: s.calls.map((x) => ({ ...x, value: money(x.value) })),
+  };
+}
+
+function view(w, me, keeper, now, prior) {
+  const S = w.session, B = w.rules.birdiesNext;
+  const started = now >= S.firstTee || S.status !== 'open';
+  const golfers = Object.values(w.golfers).sort((a, b) => a.rank - b.rank).map((g) => {
+    const r = E.recorded(w, g), i = E.firstSafe(w, g, now);
+    return {
+      id: g.id, name: g.name, group: g.group, rank: g.rank, tee: g.tee, start: g.start, champ: g.champ, out: g.out,
+      teed: E.teedOff(w, g, now), strokes: r.map((x) => x.strokes), toPar: r.reduce((a, x) => a + x.toPar, 0), lastAt: r.at(-1)?.at,
+      safeHole: i > 17 ? null : E.playOrder(g.start)[i], holesLeft: Math.max(0, 18 - i), trapOk: E.trapOpen(w, g, now),
+      swapBy: g.out && !g.out.teed ? E.swapDeadline(w, g) : undefined,
+    };
+  });
+  const board = E.leaderboard(w).map(({ e, s, rank, tied }) => ({
+    id: e.id, name: e.name, rank, tied, late: !!e.late, me: e.id === me, total: money(s.total),
+    ...(started || keeper ? { wgl: money(s.wgl), lowFive: money(s.lowFive), trap: money(s.trap.value), birdies: money(s.birdies), wglPick: e.wgl } : {}),
+  }));
+  const e = me && w.entries[me] && !w.entries[me].removed ? w.entries[me] : null;
+  const wins = Object.values(w.windows).filter((x) => x.offers.length);
+  const cur = wins.find((x) => now < x.closes && S.status === 'open');
+  let next = null;
+  if (S.status === 'open' && !S.suspended && !E.allDone(w)) {
+    const first = S.firstTee + B.firstAfterMin * MIN;
+    next = now < first ? first : first + (Math.floor((now - first) / (B.everyMin * MIN)) + 1) * B.everyMin * MIN;
+  }
+  const lr = E.lowRound(w);
+  const Ch = w.rules.champion, champGone = e?.champ && w.fieldOut[E.sameName(e.champ.g)];
+  const champTee = champGone && w.field.find((f) => E.sameName(f.name) === E.sameName(e.champ.g))?.tee;
+  const champSwapBy = champGone && champGone.at < champTee ? Math.max(champTee, champGone.at + w.rules.swapMin * MIN) : null;
+  const out = {
+    champion: Ch.on ? {
+      prior, points: Ch.pays[S.round], pays: Ch.pays, out: !!champGone, swapBy: champSwapBy > now ? champSwapBy : null,
+      field: S.status === 'open' && (now < S.closes || champSwapBy > now) ? w.field.filter((f) => !w.fieldOut[E.sameName(f.name)]).map((f) => f.name) : [],
+    } : null,
+    id: w.id, session: { ...S, rules: undefined }, rules: w.rules, golfers, board, next, low: lr.low, lowIds: lr.ids,
+    lateStart: started && now < S.closes ? money(E.lateStart(w)) : null,
+    window: cur ? {
+      id: cur.id, opened: cur.opened, closes: cur.closes, mine: e ? w.picks[`${cur.id}:${e.id}`]?.g ?? null : null,
+      canPick: !!e && (!e.late || cur.opened > e.at),
+      offers: cur.offers.map((o) => ({ ...o, locked: E.offerLocked(w, cur, o.g, now) })),
+    } : null,
+    me: e ? { ...e, contact: undefined, start: money(e.start), score: scoreView(E.scoreFan(w, e)), feedback: !!w.feedback[e.id] } : null,
+  };
+  if (keeper) {
+    const fans = Object.values(w.entries).filter((x) => !x.removed);
+    out.keeper = {
+      allDone: E.allDone(w),
+      fans: fans.map((x) => ({ id: x.id, name: x.name, at: x.at, late: !!x.late, tookSec: x.tookSec })),
+      feedback: Object.values(w.feedback), field: w.field.map((f) => ({ ...f, out: !!w.fieldOut[E.sameName(f.name)] })),
+      windows: wins.length, picks: Object.keys(w.picks).length,
+    };
+  }
+  return out;
+}
+
+function championPick(w, c) {
+  const k = E.sameName(c?.g), f = k && w.field.find((x) => E.sameName(x.name) === k);
+  need(f, 'Pick who wins the tournament.');
+  need(!w.fieldOut[k], `${f.name} has withdrawn. Pick someone else.`);
+  return f.name;
+}
+
+const fan = {
+  async enter(w, req, ctx) {
+    const { store, now } = ctx, S = w.session;
+    const id = await fanId(req.code);
+    need(S.status === 'open', 'Entry is not open.');
+    const old = w.entries[id];
+    need(!old?.removed, 'This entry was removed by the scorekeeper.');
+    const late = now >= S.firstTee;
+    need(!(old && late), 'The session has started, so your picks are locked.');
+    need(now < S.closes, 'Entry has closed for this session.');
+    const name = str(req.name, 20);
+    need(name.length >= 2, 'Give your team a name of at least 2 letters.');
+    const others = Object.values(w.entries).filter((x) => x.id !== id && !x.removed);
+    need(!others.some((x) => x.name.toLowerCase() === name.toLowerCase()), 'That team name is taken.');
+    need(old || others.length < MAX_FANS, 'This session is full.');
+    const p = { team: Array.isArray(req.team) ? req.team.map(String) : [], wgl: req.wgl ?? null, trap: req.trap ?? null, guess: req.guess };
+    const bad = E.checkPicks(w, p, now, late);
+    need(!bad, bad);
+    let champ = null;
+    if (w.rules.champion.on) {
+      const prior = await earlierPick(w, id, store);
+      if (req.champ?.keep) need(prior, 'Pick who wins the tournament.');
+      else {
+        const g = championPick(w, req.champ);
+        const guess = req.champ?.guess;
+        need(Number.isInteger(guess) && guess >= -50 && guess <= 30, 'Guess the winning score.');
+        // Changing the golfer or the guess is a new pick, so it gets a new time.
+        champ = { g, guess, at: old?.champ && old.champ.g === g && old.champ.guess === guess ? old.champ.at : now, contact: str(req.champ.contact, 80) };
+      }
+    }
+    const took = Number(req.tookSec);
+    await saveEntry(store, w, {
+      id, name, late, start: late ? E.lateStart(w) : Math.round(w.rules.start * 100),
+      team: p.team.map((g) => ({ g, from: late ? E.firstSafe(w, w.golfers[g], now) : 0 })),
+      wgl: p.wgl, trap: p.trap, guess: p.guess, champ, at: old?.at ?? now,
+      tookSec: old?.tookSec ?? (took > 0 && took < 36000 ? Math.round(took) : null),
+    });
+  },
+  async pick(w, req, { store, now }) {
+    const e = w.entries[await fanId(req.code)];
+    need(e && !e.removed, 'Enter the session first.');
+    const win = w.windows[String(req.window)];
+    need(win && w.session.status === 'open' && now < win.closes, 'That window has closed.');
+    need(!e.late || win.opened > e.at, 'You joined after this window opened. Catch the next one.');
+    need(win.offers.some((o) => o.g === req.golfer), 'That golfer is not in this window.');
+    need(!E.offerLocked(w, win, req.golfer, now), 'Too late for that golfer. Pick another.');
+    const pick = { g: req.golfer, at: now };
+    const key = `${win.id}:${e.id}`;
+    need(await store.put(w.id, 'pick', key, pick, true), 'You already made your pick.');
+    w.picks[key] = pick;
+  },
+  async swap(w, req, { store, now }) {
+    const e = w.entries[await fanId(req.code)], out = w.golfers[req.out], g = w.golfers[req.in];
+    need(e && !e.removed && w.session.status === 'open', 'Enter the session first.');
+    need(out?.out && !out.out.teed && e.team.some((s) => s.g === out.id), 'That golfer does not need a swap.');
+    need(now < E.swapDeadline(w, out), 'The time to swap has passed.');
+    need(g && g.group === out.group && E.canReplace(w, e, g, now), 'Pick a golfer from the same group who has not teed off.');
+    await saveEntry(store, w, E.applySwap(e, out.id, g.id, now, false));
+  },
+  // Only for a champion pick who withdrew before teeing off.
+  async champion(w, req, { store, now }) {
+    const e = w.entries[await fanId(req.code)], gone = e?.champ && w.fieldOut[E.sameName(e.champ.g)];
+    need(e && !e.removed && w.session.status === 'open' && gone, 'Your champion pick is locked.');
+    const tee = w.field.find((f) => E.sameName(f.name) === E.sameName(e.champ.g)).tee;
+    need(gone.at < tee && now < Math.max(tee, gone.at + w.rules.swapMin * MIN), 'The time to choose again has passed.');
+    await saveEntry(store, w, { ...e, champ: { ...e.champ, g: championPick(w, { g: req.golfer }), at: now } });
+  },
+  async feedback(w, req, { store, now }) {
+    const e = w.entries[await fanId(req.code)];
+    need(e && w.session.status === 'final', 'You can answer after the session is final.');
+    const f = { name: e.name, helped: !!req.helped, again: Math.min(5, Math.max(1, Math.round(Number(req.again)) || 1)), text: str(req.text, 500), at: now };
+    await store.put(w.id, 'feedback', e.id, f); w.feedback[e.id] = f;
+  },
+};
+
+async function setFieldOut(store, w, name, at) {
+  const k = E.sameName(name);
+  if (!w.fieldOut[k] === !at) return;
+  await store.put(w.id, 'fieldOut', k, at ? { at } : false);
+  if (at) w.fieldOut[k] = { at }; else delete w.fieldOut[k];
+}
+
+const keeper = {
+  async score(w, req, { store, now }) {
+    const g = w.golfers[req.golfer], hole = Number(req.hole);
+    need(w.session.status === 'open', 'Scores are locked for this session.');
+    need(g && hole >= 1 && hole <= 18, 'Golfer or hole not found.');
+    const i = E.playOrder(g.start).indexOf(hole), n = E.recorded(w, g).length, key = `${g.id}:${hole}`;
+    if (req.strokes === null) {
+      need(i === n - 1, 'You can only erase his most recent hole.');
+      w.scores[key] = { strokes: null };
+    } else {
+      need(Number.isInteger(req.strokes) && req.strokes >= 1 && req.strokes <= 20, 'Strokes must be 1 to 20.');
+      need(i <= n, `Enter hole ${E.playOrder(g.start)[n]} first.`);
+      need(i < n || !g.out, `${g.name} is out of the session.`);
+      need(n > 0 || now >= g.tee - 20 * MIN, `${g.name} has not teed off yet.`);
+      // A correction keeps the first entry time, so fixing hole 2 doesn't look like fresh news.
+      w.scores[key] = { strokes: req.strokes, at: i < n ? w.scores[key].at : now };
+    }
+    await store.put(w.id, 'score', key, w.scores[key]);
+  },
+  async withdraw(w, req, { store, now }) {
+    const g = w.golfers[req.golfer];
+    need(g && w.session.status === 'open', 'Golfer not found.');
+    if (req.undo) {
+      need(!Object.values(w.entries).some((e) => (e.swaps || []).some((s) => s.out === g.id)), 'A fan has already swapped him out, so this stays.');
+      g.out = null;
+    } else {
+      need(!g.out, 'He is already out.');
+      g.out = { at: now, teed: !!req.teed || E.recorded(w, g).length > 0, kind: req.kind === 'DQ' ? 'DQ' : 'WD' };
+    }
+    await store.put(w.id, 'golfer', g.id, g);
+    await setFieldOut(store, w, g.name, g.out && !g.out.teed ? now : null);
+  },
+  // A golfer who is in the tournament but not on the card. It matters only to champion picks.
+  async fieldOut(w, req, { store, now }) {
+    const f = w.field.find((x) => x.name === req.name);
+    need(f && w.session.status === 'open', 'Golfer not found.');
+    need(!Object.values(w.golfers).some((g) => E.sameName(g.name) === E.sameName(f.name)), 'He is on the card. Mark him out there.');
+    await setFieldOut(store, w, f.name, req.undo ? null : now);
+  },
+  async delay(w, req, { store, now }) {
+    const m = Number(req.minutes), S = w.session;
+    need(S.status === 'open' && Number.isInteger(m) && m !== 0 && Math.abs(m) <= 720, 'Give the delay in minutes.');
+    for (const g of Object.values(w.golfers)) {
+      if (g.out || E.teedOff(w, g, now)) continue;
+      g.tee = Math.max(now, g.tee + m * MIN);
+      await store.put(w.id, 'golfer', g.id, g);
+    }
+    if (w.field.length) {
+      w.field = w.field.map((f) => (f.tee > now ? { ...f, tee: Math.max(now, f.tee + m * MIN) } : f));
+      await store.put(w.id, 'field', 'field', { list: w.field });
+    }
+    if (now < S.firstTee) S.firstTee = Math.max(now, S.firstTee + m * MIN);
+    S.closes += m * MIN; S.delayMin = (S.delayMin || 0) + m;
+    await saveSession(store, w);
+  },
+  async suspend(w, req, { store, now }) {
+    need(w.session.status === 'open', 'This session is not running.');
+    w.session.suspended = !!req.on;
+    if (!req.on) w.session.resumedAt = now;
+    await saveSession(store, w);
+  },
+  async publish(w, req, { store, now }) {
+    need(w.session.status === 'draft', 'Already open.');
+    need(now < w.session.closes, 'That session is in the past.');
+    w.session.status = 'open'; // its rules are locked from here on
+    await saveSession(store, w);
+  },
+  async hide(w, req, { store }) { w.session.hidden = true; await saveSession(store, w); },
+  async final(w, req, { store, now }) {
+    need(w.session.status === 'open', 'This session is not running.');
+    need(E.allDone(w), 'Every golfer must finish 18 holes or be marked out first.');
+    w.session.status = 'final'; w.session.finalAt = now; await saveSession(store, w);
+  },
+  async cancel(w, req, { store }) {
+    need(w.session.status === 'open', 'This session is not running.');
+    w.session.status = 'cancelled'; await saveSession(store, w);
+  },
+  async removeFan(w, req, { store }) {
+    const e = w.entries[req.fan];
+    need(e, 'Fan not found.');
+    await saveEntry(store, w, { ...e, removed: true });
+  },
+};
+
+// Builds cards from a pasted list. keep = the session id each part should be saved under, when remaking a draft.
+async function build(src, { rules, courses }, store, now, rng, keep) {
+  const course = courses[src.course];
+  need(course, 'Choose the course.');
+  const { errors, sessions } = buildSessions(src, rules, course);
+  need(!errors.length, errors.slice(0, 6).join('\n'));
+  const jobs = [];
+  for (const s of sessions) {
+    if (keep && s.part !== keep.part) continue;
+    const id = keep?.id || `${src.date}-${s.part}-${Math.floor(rng() * 36 ** 4).toString(36).padStart(4, '0')}`;
+    jobs.push(async () => {
+      const old = (await store.load(id)).golfer || {};
+      for (const k of new Set([...Object.keys(old), ...Object.keys(s.golfers)])) await store.put(id, 'golfer', k, s.golfers[k] || false);
+      await store.put(id, 'src', 'src', src);
+      await store.put(id, 'field', 'field', { list: s.field });
+      await store.put('index', 'session', id, { ...s.session, id, event: src.event, createdAt: now });
+    });
+  }
+  return jobs;
+}
+const drafts = async (store) => Object.values((await store.load('index')).session || {}).filter((s) => s.status === 'draft' && !s.hidden);
+// Sessions that aren't open yet follow the new settings. If one can't, nothing is saved.
+async function remake(config, { store, now, rng }) {
+  const jobs = [];
+  for (const d of await drafts(store)) jobs.push(...await build((await store.load(d.id)).src.src, config, store, now, rng, d));
+  return jobs;
+}
+
+// Scorekeeper actions that belong to no single session.
+const office = {
+  async create(req, { store, now, rng }) {
+    const name = str(req.event, 40);
+    need(name.length >= 3, 'Name the tournament.');
+    const event = `${String(req.date).slice(0, 4)}-${E.sameName(name)}`.slice(0, 60);
+    const src = { text: String(req.text || '').slice(0, 30000), date: req.date, round: Number(req.round), split: !!req.split, course: String(req.course), event };
+    const jobs = await build(src, await loadConfig(store), store, now, rng);
+    if (!(await store.load('index')).event?.[event]) await store.put('index', 'event', event, { id: event, name });
+    for (const j of jobs) await j();
+  },
+  async saveRules(req, ctx) {
+    const { error, rules } = checkRules(req.rules || {});
+    need(!error, error);
+    const jobs = await remake({ ...await loadConfig(ctx.store), rules }, ctx);
+    await ctx.store.put('config', 'settings', 'rules', changes(rules));
+    for (const j of jobs) await j();
+  },
+  async saveCourse(req, ctx) {
+    const { error, course } = checkCourse(req.course);
+    need(!error, error);
+    const config = await loadConfig(ctx.store);
+    config.courses[course.id] = course;
+    const jobs = await remake(config, ctx);
+    await ctx.store.put('config', 'course', course.id, course);
+    for (const j of jobs) await j();
+  },
+  async settle(req, { store, now }) {
+    const ev = (await store.load('index')).event?.[req.event];
+    need(ev, 'Tournament not found.');
+    if (req.undo) return store.put('index', 'event', ev.id, { ...ev, winner: null, score: null, settledAt: null });
+    const winner = str(req.winner, 40), score = req.score;
+    need(winner, 'Choose the winner.');
+    need(Number.isInteger(score) && score >= -50 && score <= 30, 'Enter the winning score to par, such as -17.');
+    await store.put('index', 'event', ev.id, { ...ev, winner, score, settledAt: now });
+  },
+};
+
+// Every Tournament Champion pick made in one tournament. An entry that kept its earlier pick has none of its own.
+async function championPicks(eventId, index, store, now) {
+  const list = Object.entries(index.session || {}).filter(([, s]) => s.event === eventId && !s.hidden && !['draft', 'cancelled'].includes(s.status) && s.rules.champion.on);
+  const picks = (await Promise.all(list.map(async ([id, s]) => Object.values((await store.load(id)).entry || {}).filter((e) => e.champ && !e.removed)
+    .map((e) => ({ fan: e.id, name: e.name, golfer: e.champ.g, guess: e.champ.guess, at: e.champ.at, contact: e.champ.contact, round: s.round, session: s.name, sid: id, points: s.rules.champion.pays[s.round], locked: now >= s.firstTee }))))).flat();
+  return { picks, live: list.some(([, s]) => s.rules.champion.live) };
+}
+// The live pick this fan already has from another session of the tournament, which they can keep.
+async function earlierPick(w, id, store) {
+  if (!w.rules.champion.on || !w.rules.champion.live || !id) return null;
+  const { picks } = await championPicks(w.session.event, await store.load('index'), store, 0);
+  const p = E.livePicks(picks.filter((x) => x.fan === id && x.sid !== w.id))[id];
+  return p ? { golfer: p.golfer, guess: p.guess, contact: p.contact, points: p.points, round: p.round, here: w.field.some((f) => E.sameName(f.name) === E.sameName(p.golfer)) && !w.fieldOut[E.sameName(p.golfer)] } : null;
+}
+
+// The Tournament Champion board gathers picks from every session of one tournament.
+async function champions(eventId, index, store, me, isK, now) {
+  const ev = index.event?.[eventId];
+  if (!ev) return null;
+  const { picks: all, live } = await championPicks(eventId, index, store, now);
+  const liveNow = E.livePicks(all), counts = (p) => !live || liveNow[p.fan] === p, picks = all.filter(counts);
+  const result = ev.settledAt ? { winner: ev.winner, score: ev.score } : null;
+  const show = ({ fan: f, contact, sid, ...p }) => ({ ...p, me: f === me, ...(isK ? { contact } : {}) });
+  const votes = {};
+  for (const p of picks) if (p.locked) votes[p.golfer] = (votes[p.golfer] || 0) + 1;
+  return {
+    id: ev.id, name: ev.name, result, fans: new Set(picks.map((p) => p.fan)).size,
+    mine: all.filter((p) => p.fan === me).sort((a, b) => a.at - b.at).map((p) => ({ ...show(p), counts: counts(p) })), live,
+    votes: Object.entries(votes).sort((a, b) => b[1] - a[1]).slice(0, 10), board: E.championBoard(picks, result).map(show),
+  };
+}
+
+// One request in, one answer out. ctx = { store, now, rng, adminKey }
+export async function handle(req, ctx) {
+  ctx = { rng: Math.random, ...ctx };
+  try {
+    need(req && typeof req === 'object', 'Bad request.');
+    const isK = await isKeeper(req, ctx);
+    const act = String(req.action || 'state');
+    if (req.key) need(isK, 'That scorekeeper link is not right.');
+    const [, kAct] = act.match(/^keeper\.(\w+)$/) || [];
+    if (kAct) need(isK, 'Only the scorekeeper can do that.');
+    const global = kAct && Object.hasOwn(office, kAct);
+    if (global) await office[kAct](req, ctx);
+    let detail = null;
+    if (req.session) {
+      const w = await open(ctx.store, req.session);
+      need(isK || (w.session.status !== 'draft' && !w.session.hidden), 'Session not found.');
+      await tick(w, ctx);
+      const table = kAct ? keeper : fan, name = kAct || act;
+      if (name !== 'state' && !global) {
+        need(Object.hasOwn(table, name), 'Unknown action.');
+        await table[name](w, req, ctx);
+      }
+      const me = req.code ? await fanId(req.code) : null;
+      const choosing = w.session.status === 'open' && ctx.now < w.session.closes;
+      detail = view(w, me, isK, ctx.now, choosing ? await earlierPick(w, me, ctx.store) : null);
+    }
+    const index = await ctx.store.load('index');
+    const sessions = Object.entries(index.session || {}).filter(([, s]) => !s.hidden && (isK || s.status !== 'draft'))
+      .map(([id, s]) => ({ id, name: s.name, date: s.date, firstTee: s.firstTee, closes: s.closes, status: s.status, round: s.round, event: index.event?.[s.event]?.name, course: s.rules.course.name }))
+      .sort((a, b) => a.firstTee - b.firstTee);
+    const out = { ok: true, now: ctx.now, sessions, detail };
+    if (detail && detail.champion && req.champions) out.champions = await champions(detail.session.event, index, ctx.store, req.code ? await fanId(req.code) : null, isK, ctx.now);
+    if (isK && req.config) {
+      out.config = await loadConfig(ctx.store);
+      out.events = Object.values(index.event || {}).map((x) => x.name);
+    }
+    return out;
+  } catch (err) {
+    if (err instanceof Oops) return { ok: false, now: ctx.now, error: err.message };
+    throw err;
+  }
+}
+
+// Keeps everything in memory. Used by the tests and by practice mode.
+export function memoryStore() {
+  const db = {};
+  const copy = (x) => JSON.parse(JSON.stringify(x));
+  return {
+    async load(scope) { return copy(db[scope] || {}); },
+    async put(scope, kind, key, data, ifAbsent) {
+      const t = ((db[scope] ||= {})[kind] ||= {});
+      if (ifAbsent && t[key]) return false;
+      t[key] = copy(data);
+      return true;
+    },
+  };
+}
