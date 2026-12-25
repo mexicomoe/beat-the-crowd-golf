@@ -42,13 +42,14 @@ Courses come from `courses.js` until edited in the console. The payouts were set
 One golfer per line: name, tee time, starting hole, rank, and from round 2 his score to par so far. Put `*` before the defending champion.
 
 - **Rank** is the golfer's standing by player rating before the tournament, and 1 is best. Use the same ranks for all four rounds. Leave it blank for a golfer with no rating.
-- The app makes the groups: ranks 1 to 4, 5 to 10, and 21 to 25 among the golfers in that session.
-- From round 2 the session's leader is always on the card, and the defending champion always is.
-- With fewer than 25 golfers in a session, Group C is filled from the closest golfers above, so its longshots are less long.
+- Every golfer in the session can be picked. The app ranks them and makes the groups: Group A is the top 4, Group C is the bottom sixth (at least 3), and Group B is everyone in between. For 60 golfers that is 4, 46 and 10.
+- Fifteen golfers are featured: all of Group A, the best 8 in Group B and the best 3 in Group C. Fans find anyone else by search.
+- The session's leader (from round 2) and the defending champion are always featured, in place of the lowest-ranked featured golfer in their own group.
+- When you type the scores, each fan can use one searched golfer. The Scores screen lists the featured golfers and anyone a fan picked, so nobody else needs scoring. Group sizes and this limit are in the Admin Console. Replays have no limit.
 
 ## Late fans
 
-Fans who join after the last golfer on the card tees off play the late game: their own leaderboard, no Who Goes Low pick, and the usual late starting score. Entry closes at halfway, and the app then points them to the afternoon session if there is one.
+Fans who join after the session's last tee-off play the late game: their own leaderboard, no Who Goes Low pick, and the usual late starting score. Entry closes at halfway, and the app then points them to the afternoon session if there is one.
 
 ## Emails
 

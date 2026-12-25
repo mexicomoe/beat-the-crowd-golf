@@ -27,8 +27,8 @@ export async function startPractice(before, courseId = 'pga-national') {
   const raw = (req) => handle(req, { store, now: P.now(), adminKey: PRACTICE_KEY, practice: true });
   const keep = (action, x) => raw({ action: `keeper.${action}`, session: P.sid, key: PRACTICE_KEY, ...x });
 
-  const size = Object.values(need.groups).reduce((x, y) => x + y, 0);
-  const list = Array.from({ length: size }, (_, i) => `${NAMES[i] || `Extra Golfer ${i + 1}`}, ${TEES[i % TEES.length]}, ${i % 3 === 1 ? 10 : 1}, ${i + 1}`).join('\n');
+  const size = Math.max(36, Object.entries(need.groups).reduce((x, [k, y]) => x + y + need.skips[k], 0));
+  const list = Array.from({ length: size }, (_, i) => `${NAMES[i]}, ${TEES[i % TEES.length]}, ${i % 3 === 1 ? 10 : 1}, ${i + 1}`).join('\n');
   const made = await raw({ action: 'keeper.create', key: PRACTICE_KEY, date: DATE, round: 1, split: true, course: courseId, event: 'Practice Classic', text: list });
   if (!made.ok) throw new Error(made.error);
   P.sid = made.sessions[0].id;
@@ -46,7 +46,7 @@ export async function startPractice(before, courseId = 'pga-national') {
       return { hole, strokes: par + d, t };
     });
   }
-  const of = (k) => g.filter((x) => x.group === k).map((x) => x.id).sort(() => Math.random() - 0.5);
+  const of = (k) => g.filter((x) => x.group === k && x.feat).map((x) => x.id).sort(() => Math.random() - 0.5);
   for (let i = 0; i < BOTS.length; i++) {
     const team = Object.entries(need.picks).flatMap(([k, n]) => of(k).slice(0, n));
     await raw({ action: 'enter', session: P.sid, code: code(i), name: BOTS[i], team, wgl: need.on.goesLow ? pickOne(team) : null, trap: need.on.trap ? pickOne(team) : null, guess: Math.round((need.guess.min + need.guess.max) / 2) - 3 + (i % 7),
@@ -57,7 +57,7 @@ export async function startPractice(before, courseId = 'pga-national') {
     d = (await keep('state')).detail;
     if (d.session.status !== 'open') return;
     if (P.auto) for (const x of d.golfers) {
-      if (x.out) continue;
+      if (x.out || !x.tracked) continue;
       for (let n = x.strokes.length; n < 18 && truth[x.id][n].t + 2 * MIN <= P.now(); n++) d = (await keep('score', { golfer: x.id, hole: truth[x.id][n].hole, strokes: truth[x.id][n].strokes })).detail;
     }
     const w = d.window;

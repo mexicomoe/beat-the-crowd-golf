@@ -86,3 +86,4 @@ nav button[aria-pressed=true]{color:var(--water-deep);border-color:var(--water)}
 .qr{display:block;width:min(74vw,300px);margin:8px auto;border-radius:10px}
 .code{font:700 22px var(--cond);letter-spacing:.06em}
 @media(prefers-reduced-motion:no-preference){.btn,.g,.keys button{transition:background-color .12s}}
+#found:not(:empty){margin:8px 0 16px}

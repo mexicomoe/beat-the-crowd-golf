@@ -7,7 +7,7 @@ import { playOrder, MIN } from '../../trial/engine.js';
 import { localTime, parseClock } from '../../trial/field.js';
 
 // A small card with no gap, so the ids in these tests are easy to follow.
-const MINE = () => mergeRules({ askEmail: false, groups: [[3, 1, 3], [9, 3, 4], [3, 1, 6]].map(([n, pick, goesLow], i) => ({ id: 'ABC'[i], skip: 0, size: [n, n, n, n], pick, goesLow })) });
+const MINE = () => mergeRules({ askEmail: false, 'field.open': false, groups: [[3, 1, 3], [9, 3, 4], [3, 1, 6]].map(([n, pick, goesLow], i) => ({ id: 'ABC'[i], skip: 0, size: [n, n, n, n], pick, goesLow })) });
 const at = (s) => localTime('2027-02-25', parseClock(s), COURSES['pga-national'].timezone);
 const KEY = 'secret-key';
 const TEES = ['6:45', '6:45', '6:56', '6:56', '7:07', '7:07', '7:18', '7:18', '7:29', '7:40', '7:51', '8:02', '8:13', '8:24', '8:33'];
@@ -242,10 +242,28 @@ test('a replay: scores load by themselves, nobody can see ahead, and it finishes
   assert.ok(T.wins.size >= 10, `windows ${T.wins.size}`); assert.equal(r.detail.session.status, 'final');
   assert.deepEqual([r.detail.board[0].name, r.detail.board[0].wgl], ['Team 2', 4]);                // rank 5 went lowest
   await T.bad(T.keep('startIn', { minutes: 5 }), /already started/);
+  // With no start time it waits for the scorekeeper.
+  const held = (await T.ok({ action: 'keeper.replay', ...K, past: 'one', minutes: 5 })).made; T.now += 60 * MIN;
+  r = await T.ok({ ...T.fan(1, 'state'), session: held }); assert.equal(r.detail.session.replay.hold, true); assert.equal(r.detail.golfers[0].teed, false);
+  r = await T.ok({ ...T.keep('startIn', { minutes: 0.25 }), session: held }); assert.equal(r.detail.session.replay.hold, undefined); assert.equal(r.detail.session.firstTee, T.now + 15000);
   // One that nobody watched still shows as over, then leaves the list.
   const two = await T.ok({ action: 'keeper.replay', ...K, past: 'one', minutes: 5, wait: 1 });
   const row = async () => (await T.ok({ action: 'state' })).sessions.find((s) => s.id === two.made);
   assert.equal((await row()).status, 'open'); T.now += 8 * MIN; assert.equal((await row()).status, 'final'); T.now += 121 * MIN; assert.equal(await row(), undefined);
+});
+
+test('a replay of the whole field: every golfer can be picked, and all of them score', async () => {
+  const T = await setup(); await T.ok({ action: 'keeper.saveRules', key: KEY, rules: mergeRules({ askEmail: false }) });
+  const golfers = Array.from({ length: 63 }, (_, i) => ({ name: `Real Person ${i + 1}`, tee: `${7 + Math.floor(i / 30)}:${10 + (i % 30)}`, start: i % 2 ? 10 : 1, rank: i + 1, score: 0,
+    strokes: Array.from({ length: 18 }, (_, h) => par(h + 1) - (i === 40 && h < 7 ? 1 : 0)), done: Array.from({ length: 18 }, (_, h) => ((h - (i % 2 ? 9 : 0) + 18) % 18 + 1) * 15) }));
+  await T.ok({ action: 'keeper.savePast', key: KEY, past: { id: 'all', round: 1, course: 'pga-national', golfers } });
+  T.sid = (await T.ok({ action: 'keeper.replay', key: KEY, past: 'all', minutes: 5, wait: 1 })).made;
+  let r = await T.ok(T.fan(1, 'state')); const g = r.detail.golfers, B = g.filter((x) => x.group === 'B');
+  assert.deepEqual([g.length, B.length, g.filter((x) => x.feat).length, new Set(g.map((x) => x.name)).size], [63, 48, 15, 63]);
+  const id = (rank) => g.find((x) => x.rank === rank).id;
+  r = await T.ok(T.picks(1, { team: [1, 41, 30, 20, 60].map(id), wgl: id(41), trap: id(30) }));
+  T.now += 10 * MIN; r = await T.ok(T.fan(1, 'state'));
+  assert.equal(r.detail.session.status, 'final'); assert.ok(r.detail.golfers.every((x) => x.strokes.length === 18)); assert.equal(r.detail.board[0].wgl, 4);
 });
 
 test('late game: after the last tee-off, fans are ranked only against each other', async () => {
