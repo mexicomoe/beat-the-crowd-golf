@@ -97,7 +97,7 @@ export function buildSessions(req, allRules, course) {
     });
     // Session times come from everyone who tees off in it, not only the golfers on the card.
     const tees = list.map((r) => localTime(date, r.mins, tz));
-    sessions.push({ part, field, golfers, session: { date, round, part, name, firstTee: Math.min(...tees), closes: entryCloses(rules, tees, round >= 3), status: 'draft', rules } });
+    sessions.push({ part, field, golfers, session: { date, round, part, name, firstTee: Math.min(...tees), lastTee: Math.max(...tees), closes: entryCloses(rules, tees, round >= 3), status: 'draft', rules } });
   }
   return { errors, sessions: errors.length ? [] : sessions };
 }

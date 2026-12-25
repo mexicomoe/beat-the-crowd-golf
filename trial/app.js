@@ -65,7 +65,7 @@ async function send(action, x = {}, okMsg) {
   let good = false;
   try {
     const r = await api({ action, ...x });
-    S.offline = false; good = r.ok; take(r, n);
+    S.offline = false; good = r.ok; S.need = r.need; take(r, n);
     if (!r.ok) toast(r.error); else if (okMsg) toast(okMsg);
   } catch { S.offline = true; toast('No connection. Try again.'); }
   S.busy = false; draw();
@@ -197,7 +197,7 @@ const VIEWS = {
     ${li(on.trap, `<b>The ${esc(T.name)}:</b> your golfer’s score on holes ${holesOf(T.holes)} counts. Par ${change(v(0))}. 1 under ${change(v(-1))}. <b>1 over ${change(v(1))}.</b>`)}
     ${li(on.birdies, `<b>Who Birdies Next?</b> Every ${dur(B.everyMin)}, pick one of ${WORDS[B.offer]} golfers. A birdie takes off ${B.birdie}. An eagle takes off ${B.eagle}.`)}</ul>
     ${r.champion.on ? `<h3>Tournament Champion</h3><p>Pick who wins the tournament. ${r.champion.live ? 'You have one pick. Keep it when you play again, or switch and take that round’s points.' : 'You pick each time you enter a session, and only your best right pick counts.'} It has its own board and never changes your score. The right pick is worth ${[1, 2, 3, 4].map((k) => `${r.champion.pays[k]} in round ${k}`).join(', ')}. Ties go to the closest guess of the winning score, then the earliest pick.</p>` : ''}
-    <h3>Got here late?</h3><p>You start near the average score of the fans already playing. Your golfers start at even par, whatever they have done so far. Entry closes ${r.late.closesAtPercent === 50 ? 'halfway' : `${r.late.closesAtPercent}% of the way`} through the session.</p>
+    <h3>Got here late?</h3><p>You start near the average score of the fans already playing. Your golfers start at even par, whatever they have done so far. ${r.late.ownGame ? 'If you join after the last tee-off, you play in the late game, only against other late fans. ' : ''}Entry closes ${r.late.closesAtPercent === 50 ? 'halfway' : `${r.late.closesAtPercent}% of the way`} through the session.</p>
     <h3>Your golfer withdrew?</h3><p>If he hasn’t teed off, swap him. If he has, you keep what he earned.</p>`, { back: 'back' });
   },
   enter() {
@@ -209,7 +209,9 @@ const VIEWS = {
     const picked = (k) => F.team.filter((id) => G(id)?.group === k).length;
     const all = steps(), at = all.indexOf(F.step) + 1, total = teamSize(D.rules), T = D.rules.trap;
     let b = `<div class="steps" aria-label="Step ${at} of ${all.length}">${all.map((_, i) => `<i class="${i < at ? 'on' : ''}"></i>`).join('')}</div>`;
-    if (late && at === 1) b += `<div class="card"><b>You’re joining late, so you start at about ${two(D.lateStart ?? D.rules.start)}.</b> That is near the average so far. Every golfer starts at even par for you.</div>`;
+    const own = D.lateGameFrom && now() >= D.lateGameFrom;
+    if (late && at === 1 && own) b += `<div class="card"><b>You’re in the late game.</b> You play only against other fans who joined after the last tee-off. You start at about ${two(D.lateStart ?? D.rules.start)}, and every golfer starts at even par for you.</div>`;
+    else if (late && at === 1) b += `<div class="card"><b>You’re joining late, so you start at about ${two(D.lateStart ?? D.rules.start)}.</b> That is near the average so far. Every golfer starts at even par for you.</div>`;
     if (F.step === 'wgl') {
       b += `<h2>Who goes low?</h2><p>Tap the golfer who will shoot the lowest score this session.</p>`;
       b += wglOpen.length ? groups((g) => tile(g, 'wgl', F.wgl === g.id, late && g.teed), (k) => `${D.rules.whoGoesLow[k]} strokes off if you’re right`)
@@ -229,11 +231,13 @@ const VIEWS = {
       else b += `<h2>Who wins the tournament?</h2><p>This is a separate prize and never changes your score. Right today is worth <b>${c.points} ${c.points === 1 ? 'point' : 'points'}</b>.</p>
       <label for="champ">Tournament winner</label><select id="champ" data-in="champ"><option value="">Choose a golfer</option>${c.field.map((x) => `<option ${F.champ === x ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>
       <h3 class="center">Guess the winning score</h3><div class="guess"><button data-act="cguess" data-v="-1" aria-label="Lower">−</button><b>${F.cguess == null ? '––' : rel(F.cguess)}</b><button data-act="cguess" data-v="1" aria-label="Higher">+</button></div><p class="muted center">For all four rounds, compared with par. It breaks ties.</p>
-      <label for="contact">Phone or email (optional)</label><input id="contact" data-in="contact" maxlength="80" autocomplete="email" value="${esc(F.contact)}"><p class="muted">Only the scorekeeper sees it, and only to reach you if you win.</p>${btn('step', 'Next')}${pr ? btn('champKeep', `Keep ${esc(pr.golfer)} for ${pr.points}`, 'alt') : ''}`;
+      ${btn('step', 'Next')}${pr ? btn('champKeep', `Keep ${esc(pr.golfer)} for ${pr.points}`, 'alt') : ''}`;
     } else {
       b += `<h2>What will the lowest score be?</h2><p>The lowest round by a golfer on this card. This only breaks ties. Par is ${D.rules.course.pars.reduce((x, y) => x + y)}.</p>
       <div class="guess"><button data-act="guess" data-v="-1" aria-label="Lower">−</button><b>${F.guess ?? '––'}</b><button data-act="guess" data-v="1" aria-label="Higher">+</button></div>
       <label for="team">Team name</label><input id="team" data-in="name" maxlength="20" autocomplete="off" placeholder="Don’t use your real name" value="${esc(F.name)}">
+      ${!D.needEmail ? '' : `<label for="email">Your email</label><input id="email" type="email" data-in="email" maxlength="120" autocomplete="email" autocapitalize="none" value="${esc(F.email || '')}"><p class="muted hint">We ask once. Only the scorekeeper sees it, to know it’s you and to reach you if you win.</p>`}
+      ${F.askCode ? `<div class="card warn"><h3>You’re already playing on another phone</h3><p>Open the game there and find your code at the bottom of My score. Type it here.</p><input id="other" data-in="other" aria-label="Code from your other phone" autocapitalize="characters" autocomplete="off" maxlength="14" value="${esc(F.other || '')}">${btn('linkPhone', 'Use both phones')}<p class="muted hint">Lost that phone? Ask the scorekeeper to let this one in, then tap Lock it in.</p></div>` : ''}
       <div class="foot">${btn('enter', D.me ? 'Save my picks' : 'Lock it in')}</div>`;
     }
     return page(D.me ? 'Change your picks' : 'Make your picks', `${D.session.name}, step ${at} of ${all.length}`, b, { back: 'stepBack' });
@@ -271,14 +275,14 @@ const TABS = {
     const D = S.detail, me = D.me, s = D.session, fin = s.status === 'final';
     if (!me) {
       const open = s.status === 'open' && now() < s.closes;
-      return open ? `<h2>You’re not in yet</h2><p>It takes about a minute.</p>${btn('startEnter', 'Make my picks')}` : '<h2>Entry is closed</h2><p>You can still follow the leaders and the golfers.</p>';
+      return open ? `<h2>You’re not in yet</h2><p>It takes about a minute.</p>${btn('startEnter', 'Make my picks')}` : closedNote();
     }
     if (now() < s.firstTee && s.status === 'open') {
       return `<h2>You’re in, ${esc(me.name)}</h2><p>${s.replay ? `Play starts in <b>${until(s.firstTee)}</b>` : `Play starts at ${clock(s.firstTee, true)}`}. You can change your picks until then.</p>${s.replay ? `<p>Keep this open. The whole day of golf takes about ${s.replay.minutes} minutes, and scores load by themselves.</p>` : ''}<div class="card lines">${me.team.map((t) => `<div><b>${nm(t.g)}</b><span class="tag">${[t.g === me.wgl && 'Goes low', t.g === me.trap && D.rules.trap.name].filter(Boolean).join(', ')}</span></div>`).join('')}<div><b>Lowest score guess</b><span class="num">${me.guess}</span></div></div>
       ${D.next ? `<p class="muted">First birdie pick: ${clock(D.next, true)}. A new one opens every ${dur(D.rules.birdiesNext.everyMin)} and stays open for ${dur(D.rules.birdiesNext.openMin)}.</p>` : ''}${btn('startEnter', 'Change my picks', 'alt')}${codeNote()}`;
     }
-    const row = D.board.find((r) => r.me), sc = me.score, tr = me.trap ? G(me.trap) : null;
-    let b = `<div class="score"><b>${two(sc.total)}</b><span>${row.rank === 1 && fin ? 'You won!' : `${row.tied && !fin ? 'T' : ''}${row.rank} of ${D.board.length}`}<small>${me.late ? `Started at ${two(me.start)}` : `Started at ${me.start}`}</small></span></div>`;
+    const row = D.board.find((r) => r.me), game = D.board.filter((r) => r.lateGame === row.lateGame), sc = me.score, tr = me.trap ? G(me.trap) : null;
+    let b = `<div class="score"><b>${two(sc.total)}</b><span>${row.rank === 1 && fin ? (row.lateGame ? 'You won the late game!' : 'You won!') : `${row.tied && !fin ? 'T' : ''}${row.rank} of ${game.length}`}<small>${row.lateGame ? 'Late game. ' : ''}${me.late ? `Started at ${two(me.start)}` : `Started at ${me.start}`}</small></span></div>`;
     if (fin && !me.feedback) b += feedback();
     const on = D.rules.on, T = D.rules.trap, size = WORDS[teamSize(D.rules)].replace(/^./, (x) => x.toUpperCase());
     b += `${on.goesLow || on.trap ? '<div class="card lines">' : ''}${on.goesLow ? `<div><b>Who Goes Low: ${me.wgl ? nm(me.wgl) : 'no pick'}</b>${fin ? off(sc.wgl) : '<span class="tag">Pending</span>'}<small>${fin ? `Low score was ${D.low}: ${D.lowIds.map(nm).join(', ')}` : me.wgl ? `${where(G(me.wgl))}. Worth ${two(D.rules.whoGoesLow[G(me.wgl).group])} if he has the lowest score.` : ''}</small></div>` : ''}
@@ -291,7 +295,9 @@ const TABS = {
   board() {
     const D = S.detail, begun = now() >= D.session.firstTee, fin = D.session.status === 'final';
     if (!D.board.length) return '<p>No one has entered yet.</p>';
-    return `${fin ? `<h2>${esc(D.board[0].name)} wins with ${two(D.board[0].total)}</h2>` : ''}<table><tbody>${D.board.map((r) => `<tr class="${r.me ? 'me' : ''}"><td>${begun ? `${r.tied && !fin ? 'T' : ''}${r.rank}` : ''}</td><td><b>${esc(r.name)}</b>${r.late ? ' (joined late)' : ''}<small>${begun && r.wglPick ? `Goes low: ${nm(r.wglPick)}` : ''}</small></td><td class="num">${begun ? two(r.total) : 'In'}</td></tr>`).join('')}</tbody></table>${fin && D.board.some((r) => r.tied) ? `<p class="muted">Ties are broken in this order: ${D.rules.tiebreak.map((k) => ({ guess: 'closest guess', trap: D.rules.trap.name, birdies: 'birdie picks', entry: 'earliest entry' })[k]).join(', ')}.</p>` : ''}`;
+    const table = (rows, late) => `${fin ? `<h2>${esc(rows[0].name)} wins ${late ? 'the late game ' : ''}with ${two(rows[0].total)}</h2>` : ''}<table><tbody>${rows.map((r) => `<tr class="${r.me ? 'me' : ''}"><td>${begun ? `${r.tied && !fin ? 'T' : ''}${r.rank}` : ''}</td><td><b>${esc(r.name)}</b>${r.late && !late ? ' (joined late)' : ''}<small>${begun && r.wglPick ? `Goes low: ${nm(r.wglPick)}` : ''}</small></td><td class="num">${begun ? two(r.total) : 'In'}</td></tr>`).join('')}</tbody></table>${fin && rows.some((r) => r.tied) ? `<p class="muted">Ties are broken in this order: ${D.rules.tiebreak.map((k) => ({ guess: 'closest guess', trap: D.rules.trap.name, birdies: 'birdie picks', entry: 'earliest entry' })[k]).join(', ')}.</p>` : ''}`;
+    const main = D.board.filter((r) => !r.lateGame), late = D.board.filter((r) => r.lateGame);
+    return `${main.length ? table(main) : '<p>No one is in the main game.</p>'}${late.length ? `<h3>Late game</h3><p class="muted">Fans who joined after the last tee-off play each other.</p>${table(late, true)}` : ''}`;
   },
   golfers() {
     const D = S.detail, mine = new Set(D.me?.team.map((t) => t.g));
@@ -308,7 +314,12 @@ const TABS = {
     return b;
   },
 };
-const steps = () => { const D = S.detail; return [D.rules.on.goesLow && 'wgl', 'team', D.rules.on.trap && 'trap', D.champion && 'champ', 'last'].filter(Boolean); };
+const steps = () => { const D = S.detail; return [D.rules.on.goesLow && (now() < D.session.firstTee || D.golfers.some((g) => !g.out && !g.teed)) && 'wgl', 'team', D.rules.on.trap && 'trap', D.champion && 'champ', 'last'].filter(Boolean); };
+// Too late for this session: point to the next one of the same day.
+const closedNote = () => {
+  const s = S.detail.session, next = (S.data?.sessions || []).find((x) => !s.replay && x.eventId === s.event && x.date === s.date && x.status === 'open' && now() < x.firstTee);
+  return `<h2>Entry is closed</h2>${next ? `<p>You’re in time for the next one. ${esc(next.name)} starts at ${clock(next.firstTee, true)}, and everyone starts even.</p>${btn('open', `Play ${esc(next.name)}`, '', `data-v="${esc(next.id)}"`)}` : '<p>You can still follow the leaders and the golfers.</p>'}`;
+};
 const codeNote = () => (P ? '' : `<p class="muted">Switching phones? Your code is <span class="code">${S.code.slice(0, 5)}-${S.code.slice(5)}</span></p>`);
 const feedback = () => `<div class="card"><h3>Two quick questions</h3><p>Would you play this again? 1 is no, 5 is definitely.</p><div class="row">${[1, 2, 3, 4, 5].map((n) => `<button class="g center" data-act="again" data-v="${n}" aria-pressed="${S.fb.again === n}">${n}</button>`).join('')}</div>
   <p style="margin-top:14px">Did you need help making your picks?</p><div class="row"><button class="g center" data-act="helped" data-v="1" aria-pressed="${S.fb.helped === true}">Yes</button><button class="g center" data-act="helped" data-v="0" aria-pressed="${S.fb.helped === false}">No</button></div>
@@ -357,6 +368,7 @@ VIEWS.kConsole = () => {
   ${SECTIONS.map((sec, i) => { const d = diff(sec); return `<button class="g wide" data-act="kSection" data-v="${i}">${sec.title}<small>${d ? `${d} changed` : 'Starting values'}</small></button>`; }).join('')}
   <h3>Courses</h3>${Object.values(S.cfg.courses).map((c) => `<button class="g wide" data-act="kCourse" data-v="${esc(c.id)}">${esc(c.name)}<small>Par ${c.pars.reduce((x, y) => x + y)}, ${esc(c.trap.name)}: ${holesOf(c.trap.holes)}</small></button>`).join('')}${btn('kCourse', 'Add a course', 'alt', 'data-v=""')}
   ${P ? `<h3>Try it</h3><label for="pcourse">Practice at</label><select id="pcourse" data-in="pcourse">${Object.values(S.cfg.courses).map((c) => opt(c.id, c.name, S.pcourse || P.course)).join('')}</select>${btn('kRestart', 'Start a new practice round with these rules')}` : ''}
+  ${P ? '' : `<h3>Emails</h3>${btn('kForget', S.sheet?.g === 'forget' ? 'Tap again to delete every email' : 'Delete every player email', 'danger')}`}
   <h3>Start over</h3>${btn('kReset', S.sheet?.g === 'reset' ? 'Tap again to reset every rule' : 'Put every rule back to its starting value', 'danger')}`, { back: 'k' });
 };
 const show = (v) => (v == null ? '' : v);
@@ -449,7 +461,7 @@ const KT = {
     <div><b>Birdie picks made</b><span class="num">${K.picks}</span><small>${K.windows} chances so far for each player</small></div>
     <div><b>Would play again</b><span class="num">${K.feedback.length ? `${(K.feedback.reduce((a, f) => a + f.again, 0) / K.feedback.length).toFixed(1)} of 5` : 'No answers'}</span>${K.feedback.length ? `<small>${h} of ${K.feedback.length} needed help with picks</small>` : ''}</div></div>
     ${K.feedback.filter((f) => f.text).map((f) => `<div class="card"><b>${esc(f.name)}:</b> ${esc(f.text)}</div>`).join('')}
-    <h3>Players</h3><table><tbody>${K.fans.map((f) => `<tr><td></td><td><b>${esc(f.name)}</b><small>${f.late ? 'Joined late, ' : 'Entered '}${clock(f.at)}${f.tookSec ? `, took ${f.tookSec} sec` : ''}</small></td><td><button class="link" data-act="kRemove" data-v="${f.id}">${S.sheet?.g === f.id ? 'Tap again' : 'Remove'}</button></td></tr>`).join('')}</tbody></table>`;
+    <h3>Players</h3><table><tbody>${K.fans.map((f) => `<tr><td></td><td><b>${esc(f.name)}</b><small>${f.email ? `${esc(f.email)}<br>` : ''}${f.lateGame ? 'Late game, ' : f.late ? 'Joined late, ' : 'Entered '}${clock(f.at)}${f.tookSec ? `, took ${f.tookSec} sec` : ''}</small></td><td><button class="link" data-act="kRemove" data-v="${f.id}">${S.sheet?.g === f.id ? 'Tap again' : 'Remove'}</button>${f.email ? `<button class="link" data-act="kLetIn" data-v="${f.id}">New phone</button>` : ''}</td></tr>`).join('')}</tbody></table>`;
   },
 };
 function golferSheet(g) {
@@ -477,9 +489,9 @@ async function loadConfig() {
 const twice = (k, f) => { if (S.sheet?.g === k) { S.sheet = null; f(); } else { S.sheet = { g: k }; draw(); } };
 const startForm = () => {
   const m = S.detail.me;
-  S.form = m ? { champ: m.champ?.g || '', cguess: m.champ?.guess ?? null, contact: m.champ?.contact || '', wgl: m.wgl, team: m.team.map((t) => t.g).filter((id) => id && !G(id).out), trap: m.trap, guess: m.guess, name: m.name } : { champ: '', cguess: null, contact: '', wgl: null, team: [], trap: null, guess: null, name: mem.get('name', '') };
+  S.form = m ? { champ: m.champ?.g || '', cguess: m.champ?.guess ?? null, wgl: m.wgl, team: m.team.map((t) => t.g).filter((id) => id && !G(id).out), trap: m.trap, guess: m.guess, name: m.name } : { champ: '', cguess: null, wgl: null, team: [], trap: null, guess: null, name: mem.get('name', '') };
   const pr = S.detail.champion?.prior;
-  S.form.keep = !!pr && !S.form.champ; S.form.contact ||= pr?.contact || '';
+  S.form.keep = !!pr && !S.form.champ;
   S.form.step = steps()[0]; S.form.t0 = Date.now(); go('enter');
 };
 async function leap(minutes, stop) { S.busy = true; draw(); await P.skip(minutes, stop); S.busy = false; await refresh(); draw(); }
@@ -527,9 +539,16 @@ const ACT = {
     if (F.team.length < teamSize(S.detail.rules)) { F.step = 'team'; toast('You still need more golfers.'); return draw(); }
     if (F.guess == null) return toast('Use + or − to guess the lowest score.');
     if (F.name.trim().length < 2) { toast('Give your team a name.'); return $('#team')?.focus(); }
+    if (S.detail.needEmail && !/^\S+@\S+\.\S+$/.test(F.email || '')) { toast('Type your email address.'); return $('#email')?.focus(); }
     mem.set('name', F.name);
-    if (await send('enter', { name: F.name, team: F.team, wgl: F.wgl, trap: F.trap, guess: F.guess, champ: F.keep ? { keep: true } : { g: F.champ, guess: F.cguess, contact: F.contact }, tookSec: (Date.now() - F.t0) / 1000 }, 'You’re in. Good luck!')) { S.tab = 'mine'; go('play'); }
-    else refresh();
+    if (await send('enter', { name: F.name, email: F.email, team: F.team, wgl: F.wgl, trap: F.trap, guess: F.guess, champ: F.keep ? { keep: true } : { g: F.champ, guess: F.cguess }, tookSec: (Date.now() - F.t0) / 1000 }, 'You’re in. Good luck!')) { S.tab = 'mine'; go('play'); }
+    else { F.askCode = S.need === 'code'; refresh(); }
+  },
+  async linkPhone() {
+    const F = S.form;
+    if (!await send('link', { email: F.email, other: F.other }, 'Both phones are you now.')) return;
+    F.askCode = false;
+    if (S.detail.me) { S.tab = 'mine'; go('play'); } else draw();
   },
   pick(v) { send('pick', { window: S.detail.window.id, golfer: v }); },
   swap(v) { const [a, b] = v.split(':'); send('swap', { out: a, in: b }, 'Swapped.'); },
@@ -546,6 +565,8 @@ const ACT = {
   kReplay() { S.replay = { past: S.pasts?.[0], minutes: 30, wait: 10, realNames: '' }; go('kReplay'); loadConfig().then(() => { S.replay.past ||= S.pasts?.[0]; draw(); }); },
   rSet(v) { const i = v.indexOf(':'); S.replay[v.slice(0, i)] = v.slice(i + 1); draw(); },
   async kMakeReplay() { const R = S.replay; if (await send('keeper.replay', { past: R.past, minutes: Number(R.minutes), wait: Number(R.wait), realNames: !!R.realNames }, 'It’s open. Friends can join now.')) go('k'); },
+  kLetIn(v) { send('keeper.letIn', { fan: v }, 'For 30 minutes, a new phone can use that email. Check who they are first.'); },
+  kForget() { twice('forget', () => send('keeper.forgetEmails', { config: true }, 'Every email is deleted.')); },
   kStartIn(v) { send('keeper.startIn', { minutes: Number(v) }, 'Start time changed.'); },
   kOpen(v) { S.sid = v; if (S.detail?.id !== v) S.detail = null; S.kTab = 'scores'; go('kRun'); refresh(); },
   async kSetup() { go('kSetup'); await loadConfig(); }, kShare() { go('kShare'); },
@@ -616,7 +637,7 @@ document.addEventListener('click', (e) => {
 });
 const IN = {
   name: (v) => { S.form.name = v; }, codeText: (v) => { S.sheet.text = v; }, fb: (v) => { S.fb.text = v; },
-  champ: (v) => { S.form.champ = v; }, contact: (v) => { S.form.contact = v; }, rechamp: (v) => { S.rechamp = v; },
+  champ: (v) => { S.form.champ = v; }, email: (v) => { S.form.email = v.trim(); }, other: (v) => { S.form.other = v; }, rechamp: (v) => { S.rechamp = v; },
   winner: (v) => { S.winner = v; }, wscore: (v) => { S.wscore = v; }, fout: (v) => { S.fout = v; draw(); }, pcourse: (v) => { S.pcourse = v; },
   event: (v) => { S.setup.event = v; }, course: (v) => { S.setup.course = v; S.setup.split = S.cfg.courses[v].split && S.setup.round < 3; draw(); },
   round: (v) => { S.setup.round = Number(v); S.setup.split = S.cfg.courses[S.setup.course].split && S.setup.round < 3; draw(); },

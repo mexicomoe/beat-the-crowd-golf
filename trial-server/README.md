@@ -46,6 +46,14 @@ One golfer per line: name, tee time, starting hole, rank, and from round 2 his s
 - From round 2 the session's leader is always on the card, and the defending champion always is.
 - With fewer than 25 golfers in a session, Group C is filled from the closest golfers above, so its longshots are less long.
 
+## Late fans
+
+Fans who join after the last golfer on the card tees off play the late game: their own leaderboard, no Who Goes Low pick, and the usual late starting score. Entry closes at halfway, and the app then points them to the afternoon session if there is one.
+
+## Emails
+
+The app asks each player for an email once, except in practice and replays. Emails are kept in the database under `people`, and only the scorekeeper's screens receive them. An email that is already in use never opens that player's picks by itself. A second phone needs the code shown on the first one, or the scorekeeper taps **New phone** after checking who they are. **Delete every player email** is in the Admin Console. Use it when the prizes are settled.
+
 ## Replays
 
 A replay plays a real past session in 5 to 45 minutes, on everyone's own phone. Scores load by themselves, so the scorekeeper can play too. Set one up from the Scorekeeper screen.

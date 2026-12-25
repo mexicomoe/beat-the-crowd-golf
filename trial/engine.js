@@ -99,10 +99,22 @@ export function lateStart(w) {
   return w.rules.late.neverAboveStart ? Math.min(base, s) : s;
 }
 
+// The late game is for fans who join after the last tee-off. It has its own ranking and its own prize.
+// Returns when it begins, or null if entry closes first.
+export function lateGameFrom(w) {
+  const L = w.rules.late, tees = Object.values(w.golfers).filter((g) => !g.out || g.out.teed).map((g) => g.tee);
+  const from = L.byCard ? Math.max(...tees) : w.session.lastTee;
+  return L.ownGame && from < w.session.closes ? from : null;
+}
+
+// The main game first, then the late game. Ranks and ties are counted inside each game.
 export function leaderboard(w) {
+  const rows = Object.values(w.entries).filter((e) => !e.removed).map((e) => ({ e, s: scoreFan(w, e) }));
+  return [...rankGame(w, rows.filter((r) => !r.e.lateGame)), ...rankGame(w, rows.filter((r) => r.e.lateGame))];
+}
+function rankGame(w, rows) {
   const final = w.session.status === 'final';
   const { low } = lowRound(w);
-  const rows = Object.values(w.entries).filter((e) => !e.removed).map((e) => ({ e, s: scoreFan(w, e) }));
   const by = {
     guess: (a, b) => (low == null ? 0 : Math.abs(a.e.guess - low) - Math.abs(b.e.guess - low)),
     trap: (a, b) => b.s.trap.value - a.s.trap.value,
