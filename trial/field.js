@@ -1,0 +1,77 @@
+// Turns a pasted list of golfers into one or two sessions.
+// One golfer per line: name, tee time, starting hole, rank, tiebreak rank (optional).
+// Put * in front of the defending champion.
+import { MIN, entryCloses } from './engine.js';
+
+// Milliseconds for a wall-clock time in the course's own time zone.
+export function localTime(date, minutes, tz) {
+  const [y, m, d] = date.split('-').map(Number);
+  const want = Date.UTC(y, m - 1, d, 0, minutes);
+  const shown = (t) => {
+    const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' })
+      .formatToParts(t).map((x) => [x.type, Number(x.value)]));
+    return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute);
+  };
+  let t = want - (shown(want) - want);
+  return t - (shown(t) - want);
+}
+
+export function parseClock(s) {
+  const m = /^\s*(\d{1,2}):(\d{2})\s*([ap])?\.?\s*m?\.?\s*$/i.exec(s || '');
+  if (!m) return null;
+  let h = Number(m[1]);
+  if (h > 23 || Number(m[2]) > 59) return null;
+  if (m[3]) h = (h % 12) + (/p/i.test(m[3]) ? 12 : 0);
+  else if (h >= 1 && h <= 5) h += 12; // nobody tees off at 3 AM
+  return h * 60 + Number(m[2]);
+}
+
+const num = (s) => (/^e$/i.test(s) ? 0 : /^[+-]?\d+(\.\d+)?$/.test(s) ? Number(s) : null);
+
+export function buildSessions(text, date, rules) {
+  const errors = [], rows = [], tz = rules.course.timezone;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '') || Number.isNaN(Date.parse(date))) return { errors: ['Choose the date.'], sessions: [] };
+  String(text || '').split(/\r?\n/).forEach((line, i) => {
+    if (!line.trim()) return;
+    const p = line.split(/\t|,/).map((x) => x.trim().replace('\u2212', '-'));
+    const champ = p[0].startsWith('*');
+    const name = p[0].replace(/^\*\s*/, '').slice(0, 40);
+    const mins = parseClock(p[1]), start = Number(p[2]), rank = num(p[3] || ''), tie = p[4] ? num(p[4]) : 9999;
+    const bad = !name ? 'no name' : mins == null ? 'tee time not understood' : ![1, 10].includes(start) ? 'starting hole must be 1 or 10' : rank == null ? 'rank must be a number' : tie == null ? 'tiebreak must be a number' : null;
+    if (bad) return errors.push(`Line ${i + 1} (${line.trim().slice(0, 40)}): ${bad}.`);
+    if (rows.some((r) => r.name.toLowerCase() === name.toLowerCase())) return errors.push(`Line ${i + 1}: ${name} is listed twice.`);
+    rows.push({ name, mins, start, rank, tie, champ });
+  });
+  if (!rows.length && !errors.length) errors.push('Paste the list of golfers first.');
+  if (rows.filter((r) => r.champ).length > 1) errors.push('Only one golfer can be marked * as defending champion.');
+  if (errors.length) return { errors, sessions: [] };
+
+  const day = new Date(`${date}T12:00:00Z`).getUTCDay();
+  const weekend = day === 0 || day === 6;
+  const dayName = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][day];
+  const cut = parseClock(rules.split.lastMorningTee);
+  const parts = rules.split.on && !weekend
+    ? [['am', `${dayName} morning`, rows.filter((r) => r.mins <= cut)], ['pm', `${dayName} afternoon`, rows.filter((r) => r.mins > cut)]]
+    : [['day', dayName, rows]];
+  const size = Object.values(rules.groups).reduce((a, b) => a + b, 0);
+  const sessions = [];
+  for (const [part, name, list] of parts) {
+    if (!list.length) continue;
+    if (list.length < size) { errors.push(`${name} has ${list.length} golfers. It needs at least ${size}.`); continue; }
+    const sorted = list.slice().sort((a, b) => a.rank - b.rank || a.tie - b.tie);
+    const card = sorted.slice(0, size);
+    const champ = sorted.find((r) => r.champ);
+    if (champ && !card.includes(champ)) card[size - 1] = champ;
+    const golfers = {};
+    let i = 0;
+    for (const group in rules.groups) for (let k = 0; k < rules.groups[group]; k++, i++) {
+      const r = card[i], id = `g${i + 1}`;
+      golfers[id] = { id, name: r.name, group, rank: i + 1, tee: localTime(date, r.mins, tz), start: r.start, champ: r.champ || undefined };
+    }
+    // Session times come from everyone who tees off in it, not only the 15 on the card.
+    const tees = list.map((r) => localTime(date, r.mins, tz));
+    sessions.push({ part, session: { date, part, name, firstTee: Math.min(...tees), closes: entryCloses(rules, tees, weekend), status: 'draft', rules }, golfers });
+  }
+  return { errors, sessions: errors.length ? [] : sessions };
+}
+export { MIN };

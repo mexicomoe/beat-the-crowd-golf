@@ -1,0 +1,6 @@
+{
+  "name": "beat-the-crowd-golf",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test trial-server/test/*.test.js" }
+}
