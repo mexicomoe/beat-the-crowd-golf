@@ -21,6 +21,37 @@ async function fanId(code) {
   need(k.length === 10, 'That code should be 10 letters and numbers.');
   return (await hash(`btc:${k}`)).slice(0, 20);
 }
+// Two phones can belong to one player. alias maps the second phone to the first.
+const canon = (alias, id) => alias?.[id] || id;
+
+// ---------- emails: kept apart from the game, and sent to nobody but the scorekeeper ----------
+const cleanEmail = (x) => { const e = str(x, 120).toLowerCase(); return /^[^\s@,<>]+@[^\s@,<>]+\.[^\s@,<>]{2,}$/.test(e) ? e : null; };
+const emailKey = async (e) => (await hash(`btc-email:${e}`)).slice(0, 40);
+class NeedCode extends Oops {}
+const asksEmail = (w, ctx) => !!w.rules.askEmail && !w.session.replay && !ctx.practice;
+async function linkPhone(w, ctx, owner) {
+  await ctx.store.put('index', 'alias', ctx.me, owner);
+  ctx.me = owner;
+}
+// Saves this player's email the first time. An email someone already uses never opens their picks by itself:
+// it takes the code from their first phone, or the scorekeeper letting a new phone in.
+async function claimEmail(w, req, ctx) {
+  const people = await ctx.store.load('people');
+  if (people.fan?.[ctx.me]) return;
+  const email = cleanEmail(req.email);
+  need(email, 'Type your email address.');
+  const key = await emailKey(email), mine = { fan: ctx.me };
+  let owner = people.email?.[key]?.fan;
+  if (!owner) {
+    const first = await ctx.store.put('people', 'email', key, mine, !people.email || !(key in people.email));
+    if (!first) owner = (await ctx.store.load('people')).email[key].fan;
+  }
+  if (!owner || owner === ctx.me) return ctx.store.put('people', 'fan', ctx.me, { email, at: ctx.now });
+  if (!(people.open?.[key]?.until > ctx.now)) throw new NeedCode('That email is already playing on another phone.');
+  await ctx.store.put('people', 'open', key, false);
+  await linkPhone(w, ctx, owner);
+}
+
 // The hosted server keeps only the fingerprint of the scorekeeper key, in its database.
 async function isKeeper(req, { adminKey, store }) {
   if (!req.key) return false;
@@ -36,7 +67,7 @@ async function open(store, id) {
   const session = index.session?.[id];
   need(session, 'Session not found.');
   return {
-    id, session, rules: session.rules,
+    id, session, rules: session.rules, alias: index.alias || {},
     golfers: live(rows.golfer), scores: rows.score || {}, entries: rows.entry || {},
     windows: rows.window || {}, picks: rows.pick || {}, feedback: rows.feedback || {},
     src: rows.src?.src, field: rows.field?.field?.list || [], fieldOut: live(rows.fieldOut),
@@ -111,7 +142,7 @@ function view(w, me, keeper, now, prior) {
     };
   });
   const board = E.leaderboard(w).map(({ e, s, rank, tied }) => ({
-    id: e.id, name: e.name, rank, tied, late: !!e.late, me: e.id === me, total: money(s.total),
+    id: e.id, name: e.name, rank, tied, late: !!e.late, lateGame: !!e.lateGame, me: e.id === me, total: money(s.total),
     ...(started || keeper ? { wgl: money(s.wgl), lowFive: money(s.lowFive), trap: money(s.trap.value), birdies: money(s.birdies), wglPick: e.wgl } : {}),
   }));
   const e = me && w.entries[me] && !w.entries[me].removed ? w.entries[me] : null;
@@ -133,6 +164,7 @@ function view(w, me, keeper, now, prior) {
     } : null,
     id: w.id, session: { ...S, rules: undefined }, rules: w.rules, golfers, board, next, low: lr.low, lowIds: lr.ids,
     lateStart: started && now < S.closes ? money(E.lateStart(w)) : null,
+    lateGameFrom: E.lateGameFrom(w),
     window: cur ? {
       id: cur.id, opened: cur.opened, closes: cur.closes, mine: e ? w.picks[`${cur.id}:${e.id}`]?.g ?? null : null,
       canPick: !!e && (!e.late || cur.opened > e.at),
@@ -144,7 +176,7 @@ function view(w, me, keeper, now, prior) {
     const fans = Object.values(w.entries).filter((x) => !x.removed);
     out.keeper = {
       allDone: E.allDone(w),
-      fans: fans.map((x) => ({ id: x.id, name: x.name, at: x.at, late: !!x.late, tookSec: x.tookSec })),
+      fans: fans.map((x) => ({ id: x.id, name: x.name, at: x.at, late: !!x.late, lateGame: !!x.lateGame, tookSec: x.tookSec })),
       feedback: Object.values(w.feedback), field: w.field.map((f) => ({ ...f, out: !!w.fieldOut[E.sameName(f.name)] })),
       windows: wins.length, picks: Object.keys(w.picks).length,
     };
@@ -162,11 +194,18 @@ function championPick(w, c) {
 const fan = {
   async enter(w, req, ctx) {
     const { store, now } = ctx, S = w.session;
-    const id = await fanId(req.code);
+    need(ctx.me, 'Open the game again.');
     need(S.status === 'open', 'Entry is not open.');
+    if (asksEmail(w, ctx) && !w.entries[ctx.me]) {
+      need(now < S.closes, 'Entry has closed for this session.');
+      const before = ctx.me;
+      await claimEmail(w, req, ctx);
+      if (ctx.me !== before && w.entries[ctx.me]) return; // their first phone has already entered, so keep those picks
+    }
+    const id = ctx.me;
     const old = w.entries[id];
     need(!old?.removed, 'This entry was removed by the scorekeeper.');
-    const late = now >= S.firstTee;
+    const late = now >= S.firstTee, from = E.lateGameFrom(w), lateGame = from != null && now >= from;
     need(!(old && late), 'The session has started, so your picks are locked.');
     need(now < S.closes, 'Entry has closed for this session.');
     const name = str(req.name, 20);
@@ -186,19 +225,27 @@ const fan = {
         const guess = req.champ?.guess;
         need(Number.isInteger(guess) && guess >= -50 && guess <= 30, 'Guess the winning score.');
         // Changing the golfer or the guess is a new pick, so it gets a new time.
-        champ = { g, guess, at: old?.champ && old.champ.g === g && old.champ.guess === guess ? old.champ.at : now, contact: str(req.champ.contact, 80) };
+        champ = { g, guess, at: old?.champ && old.champ.g === g && old.champ.guess === guess ? old.champ.at : now };
       }
     }
     const took = Number(req.tookSec);
     await saveEntry(store, w, {
-      id, name, late, start: late ? E.lateStart(w) : Math.round(w.rules.start * 100),
+      id, name, late, ...(lateGame ? { lateGame } : {}), start: late ? E.lateStart(w) : Math.round(w.rules.start * 100),
       team: p.team.map((g) => ({ g, from: late ? E.firstSafe(w, w.golfers[g], now) : 0 })),
       wgl: p.wgl, trap: p.trap, guess: p.guess, champ, at: old?.at ?? now,
       tookSec: old?.tookSec ?? (took > 0 && took < 36000 ? Math.round(took) : null),
     });
   },
-  async pick(w, req, { store, now }) {
-    const e = w.entries[await fanId(req.code)];
+  // A second phone, proved with the code shown on the first one.
+  async link(w, req, ctx) {
+    const email = cleanEmail(req.email), people = await ctx.store.load('people');
+    const owner = email && people.email?.[await emailKey(email)]?.fan;
+    need(owner && canon(w.alias, await fanId(req.other)) === owner, 'That code doesn’t go with that email.');
+    if (owner !== ctx.me) await linkPhone(w, ctx, owner);
+  },
+  async pick(w, req, ctx) {
+    const { store, now } = ctx;
+    const e = w.entries[ctx.me];
     need(e && !e.removed, 'Enter the session first.');
     const win = w.windows[String(req.window)];
     need(win && w.session.status === 'open' && now < win.closes, 'That window has closed.');
@@ -210,8 +257,9 @@ const fan = {
     need(await store.put(w.id, 'pick', key, pick, true), 'You already made your pick.');
     w.picks[key] = pick;
   },
-  async swap(w, req, { store, now }) {
-    const e = w.entries[await fanId(req.code)], out = w.golfers[req.out], g = w.golfers[req.in];
+  async swap(w, req, ctx) {
+    const { store, now } = ctx;
+    const e = w.entries[ctx.me], out = w.golfers[req.out], g = w.golfers[req.in];
     need(e && !e.removed && w.session.status === 'open', 'Enter the session first.');
     need(out?.out && !out.out.teed && e.team.some((s) => s.g === out.id), 'That golfer does not need a swap.');
     need(now < E.swapDeadline(w, out), 'The time to swap has passed.');
@@ -219,15 +267,17 @@ const fan = {
     await saveEntry(store, w, E.applySwap(e, out.id, g.id, now, false));
   },
   // Only for a champion pick who withdrew before teeing off.
-  async champion(w, req, { store, now }) {
-    const e = w.entries[await fanId(req.code)], gone = e?.champ && w.fieldOut[E.sameName(e.champ.g)];
+  async champion(w, req, ctx) {
+    const { store, now } = ctx;
+    const e = w.entries[ctx.me], gone = e?.champ && w.fieldOut[E.sameName(e.champ.g)];
     need(e && !e.removed && w.session.status === 'open' && gone, 'Your champion pick is locked.');
     const tee = w.field.find((f) => E.sameName(f.name) === E.sameName(e.champ.g)).tee;
     need(gone.at < tee && now < Math.max(tee, gone.at + w.rules.swapMin * MIN), 'The time to choose again has passed.');
     await saveEntry(store, w, { ...e, champ: { ...e.champ, g: championPick(w, { g: req.golfer }), at: now } });
   },
-  async feedback(w, req, { store, now }) {
-    const e = w.entries[await fanId(req.code)];
+  async feedback(w, req, ctx) {
+    const { store, now } = ctx;
+    const e = w.entries[ctx.me];
     need(e && w.session.status === 'final', 'You can answer after the session is final.');
     const f = { name: e.name, helped: !!req.helped, again: Math.min(5, Math.max(1, Math.round(Number(req.again)) || 1)), text: str(req.text, 500), at: now };
     await store.put(w.id, 'feedback', e.id, f); w.feedback[e.id] = f;
@@ -296,6 +346,7 @@ const keeper = {
       await store.put(w.id, 'field', 'field', { list: w.field });
     }
     if (now < S.firstTee) S.firstTee = Math.max(now, S.firstTee + m * MIN);
+    if (now < S.lastTee) S.lastTee = Math.max(now, S.lastTee + m * MIN);
     S.closes += m * MIN; S.delayMin = (S.delayMin || 0) + m;
     await saveSession(store, w);
   },
@@ -313,7 +364,7 @@ const keeper = {
     need(m >= 0.25 && m <= 240, 'Start it within 4 hours.');
     const by = now + m * MIN - S.firstTee;
     for (const g of Object.values(w.golfers)) { g.tee += by; await store.put(w.id, 'golfer', g.id, g); }
-    S.firstTee += by; S.closes += by;
+    S.firstTee += by; S.lastTee += by; S.closes += by;
     await saveSession(store, w);
   },
   async publish(w, req, { store, now }) {
@@ -331,6 +382,12 @@ const keeper = {
   async cancel(w, req, { store }) {
     need(w.session.status === 'open', 'This session is not running.');
     w.session.status = 'cancelled'; await saveSession(store, w);
+  },
+  // For a player who lost their first phone. Check who they are before using it.
+  async letIn(w, req, { store, now }) {
+    const email = (await store.load('people')).fan?.[req.fan]?.email;
+    need(email, 'That player has no email.');
+    await store.put('people', 'open', await emailKey(email), { until: now + 30 * MIN });
   },
   async removeFan(w, req, { store }) {
     const e = w.entries[req.fan];
@@ -377,6 +434,10 @@ const office = {
     const jobs = await build(src, await loadConfig(store), store, now, rng);
     if (!(await store.load('index')).event?.[event]) await store.put('index', 'event', event, { id: event, name });
     for (const j of jobs) await j();
+  },
+  async forgetEmails(req, { store }) {
+    const people = await store.load('people');
+    for (const kind in people) for (const key in people[kind]) if (people[kind][key]) await store.put('people', kind, key, false);
   },
   // Loads one past session that can be replayed.
   async savePast(req, { store }) {
@@ -426,7 +487,7 @@ const office = {
 async function championPicks(eventId, index, store, now) {
   const list = Object.entries(index.session || {}).filter(([, s]) => s.event === eventId && !s.hidden && !['draft', 'cancelled'].includes(s.status) && s.rules.champion.on);
   const picks = (await Promise.all(list.map(async ([id, s]) => Object.values((await store.load(id)).entry || {}).filter((e) => e.champ && !e.removed)
-    .map((e) => ({ fan: e.id, name: e.name, golfer: e.champ.g, guess: e.champ.guess, at: e.champ.at, contact: e.champ.contact, round: s.round, session: s.name, sid: id, points: s.rules.champion.pays[s.round], locked: now >= s.firstTee }))))).flat();
+    .map((e) => ({ fan: e.id, name: e.name, golfer: e.champ.g, guess: e.champ.guess, at: e.champ.at, round: s.round, session: s.name, sid: id, points: s.rules.champion.pays[s.round], locked: now >= s.firstTee }))))).flat();
   return { picks, live: list.some(([, s]) => s.rules.champion.live) };
 }
 // The live pick this fan already has from another session of the tournament, which they can keep.
@@ -434,7 +495,7 @@ async function earlierPick(w, id, store) {
   if (!w.rules.champion.on || !w.rules.champion.live || !id) return null;
   const { picks } = await championPicks(w.session.event, await store.load('index'), store, 0);
   const p = E.livePicks(picks.filter((x) => x.fan === id && x.sid !== w.id))[id];
-  return p ? { golfer: p.golfer, guess: p.guess, contact: p.contact, points: p.points, round: p.round, here: w.field.some((f) => E.sameName(f.name) === E.sameName(p.golfer)) && !w.fieldOut[E.sameName(p.golfer)] } : null;
+  return p ? { golfer: p.golfer, guess: p.guess, points: p.points, round: p.round, here: w.field.some((f) => E.sameName(f.name) === E.sameName(p.golfer)) && !w.fieldOut[E.sameName(p.golfer)] } : null;
 }
 
 // The Tournament Champion board gathers picks from every session of one tournament.
@@ -444,7 +505,8 @@ async function champions(eventId, index, store, me, isK, now) {
   const { picks: all, live } = await championPicks(eventId, index, store, now);
   const liveNow = E.livePicks(all), counts = (p) => !live || liveNow[p.fan] === p, picks = all.filter(counts);
   const result = ev.settledAt ? { winner: ev.winner, score: ev.score } : null;
-  const show = ({ fan: f, contact, sid, ...p }) => ({ ...p, me: f === me, ...(isK ? { contact } : {}) });
+  const people = isK ? (await store.load('people')).fan || {} : {};
+  const show = ({ fan: f, sid, ...p }) => ({ ...p, me: f === me, ...(isK ? { contact: people[f]?.email } : {}) });
   const votes = {};
   for (const p of picks) if (p.locked) votes[p.golfer] = (votes[p.golfer] || 0) + 1;
   return {
@@ -471,21 +533,27 @@ export async function handle(req, ctx) {
       const w = await open(ctx.store, req.session);
       need(isK || (w.session.status !== 'draft' && !w.session.hidden), 'Session not found.');
       await tick(w, ctx);
+      ctx.me = req.code ? canon(w.alias, await fanId(req.code)) : null;
       const table = kAct ? keeper : fan, name = kAct || act;
       if (name !== 'state' && !global) {
         need(Object.hasOwn(table, name), 'Unknown action.');
         await table[name](w, req, ctx);
       }
-      const me = req.code ? await fanId(req.code) : null;
+      const me = ctx.me;
       const choosing = w.session.status === 'open' && ctx.now < w.session.closes;
       detail = view(w, me, isK, ctx.now, choosing ? await earlierPick(w, me, ctx.store) : null);
+      if (isK || (choosing && !detail.me && asksEmail(w, ctx))) {
+        const people = (await ctx.store.load('people')).fan || {};
+        if (isK) for (const f of detail.keeper.fans) f.email = people[f.id]?.email;
+        detail.needEmail = choosing && !detail.me && asksEmail(w, ctx) && !people[me];
+      }
     }
     const index = await ctx.store.load('index');
     const sessions = Object.entries(index.session || {}).filter(([, s]) => !s.hidden && (isK || s.status !== 'draft'))
-      .map(([id, s]) => ({ id, name: s.name, date: s.date, firstTee: s.firstTee, closes: s.closes, status: s.status, round: s.round, event: s.replay ? 'A real past session in fast-forward' : index.event?.[s.event]?.name, replay: !!s.replay, course: s.rules.course.name }))
+      .map(([id, s]) => ({ id, name: s.name, date: s.date, firstTee: s.firstTee, closes: s.closes, status: s.status, round: s.round, eventId: s.event, event: s.replay ? 'A real past session in fast-forward' : index.event?.[s.event]?.name, replay: !!s.replay, course: s.rules.course.name }))
       .sort((a, b) => a.firstTee - b.firstTee);
     const out = { ok: true, now: ctx.now, sessions, detail };
-    if (detail && detail.champion && req.champions) out.champions = await champions(detail.session.event, index, ctx.store, req.code ? await fanId(req.code) : null, isK, ctx.now);
+    if (detail && detail.champion && req.champions) out.champions = await champions(detail.session.event, index, ctx.store, ctx.me, isK, ctx.now);
     if (isK && req.config) {
       out.config = await loadConfig(ctx.store);
       out.pasts = Object.values((await ctx.store.load('replay')).past || {}).map((p) => p.id);
@@ -493,7 +561,7 @@ export async function handle(req, ctx) {
     }
     return out;
   } catch (err) {
-    if (err instanceof Oops) return { ok: false, now: ctx.now, error: err.message };
+    if (err instanceof Oops) return { ok: false, now: ctx.now, error: err.message, ...(err instanceof NeedCode ? { need: 'code' } : {}) };
     throw err;
   }
 }

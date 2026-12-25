@@ -35,5 +35,5 @@ export function makeReplay(past, allRules, course, { minutes, begins, realNames 
   // Birdie picks stay open long enough to read, however fast the clock runs.
   const R = S.rules, B = R.birdiesNext, half = (x) => Math.max(1.5, Math.ceil(x * 2) / 2);
   Object.assign(B, { firstAfterMin: half(B.firstAfterMin / speed), everyMin: half(B.everyMin / speed), openMin: 0.75, staleAfterMin: null });
-  return { errors, golfers, truth, session: { ...S, name: 'Replay', part: 'replay', firstTee: begins, closes: at(S.closes), status: 'open', replay: { minutes, realNames: !!realNames } } };
+  return { errors, golfers, truth, session: { ...S, name: 'Replay', part: 'replay', firstTee: begins, lastTee: at(S.lastTee), closes: at(S.closes), status: 'open', replay: { minutes, realNames: !!realNames } } };
 }

@@ -24,7 +24,7 @@ export async function startPractice(before, courseId = 'pga-national') {
   const P = { auto: true, sid: null, store, course: courseId };
   P.now = () => base + (Date.now() - real);
   const set = (t) => { base = t; real = Date.now(); };
-  const raw = (req) => handle(req, { store, now: P.now(), adminKey: PRACTICE_KEY });
+  const raw = (req) => handle(req, { store, now: P.now(), adminKey: PRACTICE_KEY, practice: true });
   const keep = (action, x) => raw({ action: `keeper.${action}`, session: P.sid, key: PRACTICE_KEY, ...x });
 
   const size = Object.values(need.groups).reduce((x, y) => x + y, 0);

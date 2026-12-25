@@ -7,7 +7,7 @@ import { playOrder, MIN } from '../../trial/engine.js';
 import { localTime, parseClock } from '../../trial/field.js';
 
 // A small card with no gap, so the ids in these tests are easy to follow.
-const MINE = () => mergeRules({ groups: [[3, 1, 3], [9, 3, 4], [3, 1, 6]].map(([n, pick, goesLow], i) => ({ id: 'ABC'[i], skip: 0, size: [n, n, n, n], pick, goesLow })) });
+const MINE = () => mergeRules({ askEmail: false, groups: [[3, 1, 3], [9, 3, 4], [3, 1, 6]].map(([n, pick, goesLow], i) => ({ id: 'ABC'[i], skip: 0, size: [n, n, n, n], pick, goesLow })) });
 const at = (s) => localTime('2027-02-25', parseClock(s), COURSES['pga-national'].timezone);
 const KEY = 'secret-key';
 const TEES = ['6:45', '6:45', '6:56', '6:56', '7:07', '7:07', '7:18', '7:18', '7:29', '7:40', '7:51', '8:02', '8:13', '8:24', '8:33'];
@@ -176,7 +176,7 @@ test('Tournament Champion, best of several picks', async () => {
   const T = await setup(), rules = MINE(); rules.champion.on = true; rules.champion.live = false;
   await T.ok({ action: 'keeper.saveRules', key: KEY, rules }); await T.ok(T.keep('publish'));
   await T.bad(T.picks(1), /who wins/); await T.bad(T.picks(1, { champ: { g: 'Nobody', guess: -10 } }), /who wins/);
-  const pick = (g, guess) => ({ champ: { g, guess, contact: '555-0100' } });
+  const pick = (g, guess) => ({ champ: { g, guess } });
   await T.ok(T.picks(1, pick('Golfer 15', -12))); await T.ok(T.picks(2, pick('Golfer 3', -14)));
   await T.ok(T.keep('withdraw', { golfer: 'g15' }));                                     // tees off 8:33
   await T.ok(T.fan(1, 'champion', { golfer: 'Golfer 3' })); await T.bad(T.fan(2, 'champion', { golfer: 'Golfer 4' }), /locked/);
@@ -188,8 +188,8 @@ test('Tournament Champion, best of several picks', async () => {
   await T.ok({ action: 'keeper.settle', key: KEY, event: ev, winner: 'Golfer 3', score: -17 });
   const c = (await T.ok({ ...T.fan(2, 'state'), champions: true })).champions;
   assert.deepEqual(c.board.map((x) => [x.name, x.points, x.miss]), [['Team 2', 5, 3], ['Team 1', 5, 5], ['Team 3', 3, 0]]);
-  assert.equal(c.mine.length, 2); assert.ok(!JSON.stringify(c).includes('555-0100'));
-  assert.ok(JSON.stringify((await T.ok({ action: 'state', key: KEY, session: two, champions: true })).champions.board).includes('555-0100'));
+  assert.equal(c.mine.length, 2); 
+  
 });
 
 test('Tournament Champion, one live pick: keep it or switch for less', async () => {
@@ -242,4 +242,40 @@ test('a replay: scores load by themselves, nobody can see ahead, and it finishes
   assert.ok(T.wins.size >= 10, `windows ${T.wins.size}`); assert.equal(r.detail.session.status, 'final');
   assert.deepEqual([r.detail.board[0].name, r.detail.board[0].wgl], ['Team 2', 4]);                // rank 5 went lowest
   await T.bad(T.keep('startIn', { minutes: 5 }), /already started/);
+});
+
+test('late game: after the last tee-off, fans are ranked only against each other', async () => {
+  const T = await setup(); await T.ok(T.keep('publish')); await T.ok(T.picks(1)); await T.ok(T.picks(2));
+  T.now = at('8:20'); await T.ok(T.picks(3, { wgl: 'g14', team: ['g1', 'g4', 'g5', 'g10', 'g14'] }));
+  T.now = at('8:33'); const r = await T.ok(T.picks(4, { wgl: null, trap: 'g4' })); await T.ok(T.picks(5, { wgl: null, trap: 'g4' }));
+  const b = (await T.ok(T.fan(5, 'state'))).detail.board;
+  assert.deepEqual(b.map((x) => [x.name, x.lateGame]), [['Team 1', false], ['Team 2', false], ['Team 3', false], ['Team 4', true], ['Team 5', true]]);
+  assert.deepEqual(b.map((x) => x.rank), [1, 1, 1, 1, 1]); assert.equal(r.detail.me.lateGame, true);
+});
+
+test('email: asked once, private, and never opens someone else’s picks', async () => {
+  const T = await setup(), rules = MINE(); rules.askEmail = true;
+  await T.ok({ action: 'keeper.saveRules', key: KEY, rules }); await T.ok(T.keep('publish'));
+  assert.equal((await T.ok(T.fan(1, 'state'))).detail.needEmail, true);
+  await T.bad(T.picks(1), /email/); await T.bad(T.picks(1, { email: 'nope' }), /email/);
+  const one = await T.ok(T.picks(1, { email: ' Ann@Example.com ' })); assert.ok(!one.detail.needEmail);
+  await T.ok(T.picks(1, { guess: 64 }));                                                 // not asked again
+  // Someone else types Ann's email: refused, and nothing is shown or changed.
+  const thief = await T.raw(T.picks(2, { email: 'ann@example.com', guess: 70 }));
+  assert.deepEqual([thief.ok, thief.need, thief.detail], [false, 'code', undefined]);
+  await T.bad(T.fan(2, 'link', { email: 'ann@example.com', other: 'WRONGCODE1' }), /doesn’t go with/);
+  assert.equal((await T.ok(T.fan(2, 'state'))).detail.me, null);
+  // Ann's own second phone, with the code from the first.
+  const two = await T.ok(T.fan(2, 'link', { email: 'ann@example.com', other: code(1) }));
+  assert.deepEqual([two.detail.me.name, two.detail.me.guess], ['Team 1', 64]); assert.equal((await T.ok(T.fan(2, 'state'))).detail.me.name, 'Team 1');
+  // Ann lost both phones: the scorekeeper lets one new phone in, once.
+  const fan = two.detail.me.id; await T.bad(T.fan(3, 'keeper.letIn', { fan }), /Only the scorekeeper/);
+  await T.ok(T.keep('letIn', { fan })); const three = await T.ok(T.picks(3, { email: 'ann@example.com', guess: 71 }));
+  assert.equal(three.detail.me.guess, 64);                                               // her first picks stand
+  await T.bad(T.picks(4, { email: 'ann@example.com' }), /already playing/);
+  await T.ok(T.picks(5, { email: 'bob@example.com' }));
+  assert.ok(!JSON.stringify(await T.ok({ ...T.fan(5, 'state'), champions: true })).includes('example.com'));
+  const k = await T.ok(T.keep('state')); assert.deepEqual(k.detail.keeper.fans.map((f) => f.email).sort(), ['ann@example.com', 'bob@example.com']);
+  await T.ok({ action: 'keeper.forgetEmails', key: KEY }); assert.ok(!JSON.stringify(await T.ok(T.keep('state'))).includes('example.com'));
+  await T.ok(T.picks(6, { email: 'bob@example.com' }));
 });

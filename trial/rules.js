@@ -27,7 +27,8 @@ export const RULES = {
     // older than this is left out: he has probably played on. null = off
     staleAfterMin: 25,
   },
-  late: { plus: 0.25, neverAboveStart: true, closesAtPercent: 50 }, // D9
+  late: { plus: 0.25, neverAboveStart: true, closesAtPercent: 50, ownGame: true, byCard: true }, // D9
+  // ownGame: fans who join after the last tee-off play only each other. byCard: the last tee-off on the card, not in the whole session
   tiebreak: ['guess', 'trap', 'birdies', 'entry'], // D10
   split: { lastMorningTee: '10:00' },          // used when a day is split into morning and afternoon
   finishAfterLastTeeMin: { early: 285, weekend: 250 }, // rounds 1 and 2, rounds 3 and 4
@@ -35,6 +36,7 @@ export const RULES = {
   // live: a fan has one pick and may switch it in a later session, for that round's points.
   // Not live: a new pick every session, and the best right one counts.
   champion: { on: false, live: true, pays: { 1: 5, 2: 3, 3: 2, 4: 1 } },
+  askEmail: true,                              // once per player, seen only by the scorekeeper
   swapMin: 10,                                 // least time a fan gets to swap out a withdrawn golfer
 };
 // Built one way, with no switch: D4 (a birdie pick names one hole), D5 (no hole-in-one bonus),

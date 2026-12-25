@@ -208,3 +208,17 @@ test('settings are checked, and only changes are saved', () => {
   for (const id in COURSES) assert.equal(checkCourse(COURSES[id]).error, undefined);
   assert.match(checkCourse({ ...PGA, pars: [4] }).error, /par/); assert.match(checkCourse({ ...PGA, trap: { name: 'Xyz', holes: [3] } }).error, /2 to 4/); assert.deepEqual(checkCourse({ ...PGA, trap: { name: 'Xyz', holes: [4, 11, 17] } }).course.trap.holes, [4, 11, 17]);
 });
+
+test('worked score 3: late-game fan is 78.15', () => {
+  const w = world(RULES), now = T0 + 120 * E.MIN; w.session.closes = now + 60 * E.MIN; w.session.lastTee = now + 30 * E.MIN;
+  w.golfers.C5.tee = T0 + 100 * E.MIN; assert.equal(E.lateGameFrom(w), w.golfers.C5.tee);
+  w.golfers.C5.tee = w.session.closes + 1; assert.equal(E.lateGameFrom(w), null);            // no late game when halfway comes first
+  w.golfers.C5.tee = T0; w.rules = structuredClone(RULES); w.rules.late.byCard = false; assert.equal(E.lateGameFrom(w), w.session.lastTee);
+  w.entries = { a: { id: 'a', start: 8100, team: [], at: 1 }, b: { id: 'b', start: 8180, team: [], at: 1 } };
+  assert.equal(E.lateStart(w), 8165);
+  for (const id in w.golfers) play(w, id);
+  play(w, 'A1', under(3)); play(w, 'B1', under(3)); play(w, 'B2', under(2));
+  const e = { id: 'f', start: 8165, late: true, lateGame: true, team: ['A1', 'B1', 'B2', 'B3', 'C1'].map((g) => slot(g)), wgl: null, trap: 'B3', guess: 66, at: now };
+  w.entries.f = e; call(w, 'f', 'a', 'A1', 1); call(w, 'f', 'b', 'B1', 2); w.session.status = 'final';
+  const s = E.scoreFan(w, e); assert.deepEqual([s.lowFive, s.trap.value, s.birdies, s.wgl, s.total], [200, 100, 50, 0, 7815]);
+});
