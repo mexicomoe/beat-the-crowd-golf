@@ -81,7 +81,7 @@ function scoreView(s) {
   };
 }
 
-function view(w, me, keeper, now) {
+function view(w, me, keeper, now, prior) {
   const S = w.session, B = w.rules.birdiesNext;
   const started = now >= S.firstTee || S.status !== 'open';
   const golfers = Object.values(w.golfers).sort((a, b) => a.rank - b.rank).map((g) => {
@@ -111,7 +111,7 @@ function view(w, me, keeper, now) {
   const champSwapBy = champGone && champGone.at < champTee ? Math.max(champTee, champGone.at + w.rules.swapMin * MIN) : null;
   const out = {
     champion: Ch.on ? {
-      points: Ch.pays[S.round], pays: Ch.pays, out: !!champGone, swapBy: champSwapBy > now ? champSwapBy : null,
+      prior, points: Ch.pays[S.round], pays: Ch.pays, out: !!champGone, swapBy: champSwapBy > now ? champSwapBy : null,
       field: S.status === 'open' && (now < S.closes || champSwapBy > now) ? w.field.filter((f) => !w.fieldOut[E.sameName(f.name)]).map((f) => f.name) : [],
     } : null,
     id: w.id, session: { ...S, rules: undefined }, rules: w.rules, golfers, board, next, low: lr.low, lowIds: lr.ids,
@@ -162,11 +162,15 @@ const fan = {
     need(!bad, bad);
     let champ = null;
     if (w.rules.champion.on) {
-      const g = championPick(w, req.champ);
-      const guess = req.champ?.guess;
-      need(Number.isInteger(guess) && guess >= -50 && guess <= 30, 'Guess the winning score.');
-      // Changing the golfer or the guess is a new pick, so it gets a new time.
-      champ = { g, guess, at: old?.champ && old.champ.g === g && old.champ.guess === guess ? old.champ.at : now, contact: str(req.champ.contact, 80) };
+      const prior = await earlierPick(w, id, store);
+      if (req.champ?.keep) need(prior, 'Pick who wins the tournament.');
+      else {
+        const g = championPick(w, req.champ);
+        const guess = req.champ?.guess;
+        need(Number.isInteger(guess) && guess >= -50 && guess <= 30, 'Guess the winning score.');
+        // Changing the golfer or the guess is a new pick, so it gets a new time.
+        champ = { g, guess, at: old?.champ && old.champ.g === g && old.champ.guess === guess ? old.champ.at : now, contact: str(req.champ.contact, 80) };
+      }
     }
     const took = Number(req.tookSec);
     await saveEntry(store, w, {
@@ -370,20 +374,34 @@ const office = {
   },
 };
 
+// Every Tournament Champion pick made in one tournament. An entry that kept its earlier pick has none of its own.
+async function championPicks(eventId, index, store, now) {
+  const list = Object.entries(index.session || {}).filter(([, s]) => s.event === eventId && !s.hidden && !['draft', 'cancelled'].includes(s.status) && s.rules.champion.on);
+  const picks = (await Promise.all(list.map(async ([id, s]) => Object.values((await store.load(id)).entry || {}).filter((e) => e.champ && !e.removed)
+    .map((e) => ({ fan: e.id, name: e.name, golfer: e.champ.g, guess: e.champ.guess, at: e.champ.at, contact: e.champ.contact, round: s.round, session: s.name, sid: id, points: s.rules.champion.pays[s.round], locked: now >= s.firstTee }))))).flat();
+  return { picks, live: list.some(([, s]) => s.rules.champion.live) };
+}
+// The live pick this fan already has from another session of the tournament, which they can keep.
+async function earlierPick(w, id, store) {
+  if (!w.rules.champion.on || !w.rules.champion.live || !id) return null;
+  const { picks } = await championPicks(w.session.event, await store.load('index'), store, 0);
+  const p = E.livePicks(picks.filter((x) => x.fan === id && x.sid !== w.id))[id];
+  return p ? { golfer: p.golfer, guess: p.guess, contact: p.contact, points: p.points, round: p.round, here: w.field.some((f) => E.sameName(f.name) === E.sameName(p.golfer)) && !w.fieldOut[E.sameName(p.golfer)] } : null;
+}
+
 // The Tournament Champion board gathers picks from every session of one tournament.
 async function champions(eventId, index, store, me, isK, now) {
   const ev = index.event?.[eventId];
   if (!ev) return null;
-  const list = Object.entries(index.session || {}).filter(([, s]) => s.event === eventId && !s.hidden && !['draft', 'cancelled'].includes(s.status) && s.rules.champion.on);
-  const picks = (await Promise.all(list.map(async ([id, s]) => Object.values((await store.load(id)).entry || {}).filter((e) => e.champ && !e.removed)
-    .map((e) => ({ fan: e.id, name: e.name, golfer: e.champ.g, guess: e.champ.guess, at: e.champ.at, contact: e.champ.contact, round: s.round, session: s.name, points: s.rules.champion.pays[s.round], locked: now >= s.firstTee }))))).flat();
+  const { picks: all, live } = await championPicks(eventId, index, store, now);
+  const liveNow = E.livePicks(all), counts = (p) => !live || liveNow[p.fan] === p, picks = all.filter(counts);
   const result = ev.settledAt ? { winner: ev.winner, score: ev.score } : null;
-  const show = ({ fan: f, contact, ...p }) => ({ ...p, me: f === me, ...(isK ? { contact } : {}) });
+  const show = ({ fan: f, contact, sid, ...p }) => ({ ...p, me: f === me, ...(isK ? { contact } : {}) });
   const votes = {};
   for (const p of picks) if (p.locked) votes[p.golfer] = (votes[p.golfer] || 0) + 1;
   return {
     id: ev.id, name: ev.name, result, fans: new Set(picks.map((p) => p.fan)).size,
-    mine: picks.filter((p) => p.fan === me).sort((a, b) => a.at - b.at).map(show),
+    mine: all.filter((p) => p.fan === me).sort((a, b) => a.at - b.at).map((p) => ({ ...show(p), counts: counts(p) })), live,
     votes: Object.entries(votes).sort((a, b) => b[1] - a[1]).slice(0, 10), board: E.championBoard(picks, result).map(show),
   };
 }
@@ -410,7 +428,9 @@ export async function handle(req, ctx) {
         need(Object.hasOwn(table, name), 'Unknown action.');
         await table[name](w, req, ctx);
       }
-      detail = view(w, req.code ? await fanId(req.code) : null, isK, ctx.now);
+      const me = req.code ? await fanId(req.code) : null;
+      const choosing = w.session.status === 'open' && ctx.now < w.session.closes;
+      detail = view(w, me, isK, ctx.now, choosing ? await earlierPick(w, me, ctx.store) : null);
     }
     const index = await ctx.store.load('index');
     const sessions = Object.entries(index.session || {}).filter(([, s]) => !s.hidden && (isK || s.status !== 'draft'))

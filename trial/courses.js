@@ -1,6 +1,6 @@
 // Courses the game can be played on. The scorekeeper can edit these or add more in the app.
 // birdieRate is the share of rounds with birdie or better on each hole, measured from PGA Tour rounds
-// (golfastr data; the note says how many). The three-hole stretch is the one with the most double bogeys
+// (golfastr data; the note says how many). The tough holes are the three in a row with the most double bogeys
 // or worse, except at PGA West Stadium, where the finish is a near tie and is the part on TV.
 // split: whether rounds 1 and 2 have a morning and an afternoon wave.
 // The payouts were set for PGA National only.

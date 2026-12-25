@@ -47,7 +47,7 @@ export function trapResult(w, g) {
   return { done, played: r.length, toPar, value: done ? c(w.rules.trap.pays[k]) : 0 };
 }
 
-// Where the stretch begins for this golfer, even if his starting hole splits it.
+// The first of the tough holes this golfer plays. They don't have to be in a row.
 export const trapStart = (w, g) => Math.min(...w.rules.trap.holes.map((h) => playOrder(g.start).indexOf(h)));
 export const trapOpen = (w, g, at) => w.rules.on.trap && !g.out && firstSafe(w, g, at) <= trapStart(w, g);
 
@@ -220,8 +220,15 @@ export function checkPicks(w, p, at, late) {
 // ---------- Tournament Champion: its own board, never part of a session score ----------
 export const sameName = (s) => String(s ?? '').normalize('NFKD').replace(/ø/gi, 'o').replace(/æ/gi, 'ae').toLowerCase().replace(/[^a-z0-9]/g, '');
 
+// Each fan's latest pick, by fan.
+export function livePicks(picks) {
+  const last = {};
+  for (const p of picks) if (!last[p.fan] || p.at >= last[p.fan].at) last[p.fan] = p;
+  return last;
+}
+
 // picks: [{ fan, name, golfer, guess, at, round, points }]. result: { winner, score } or null.
-// A fan's best correct pick counts. Points are never added together.
+// Only one pick can pay: a fan's best correct one. With one live pick, pass in only the live ones.
 export function championBoard(picks, result) {
   if (!result) return [];
   const miss = (p) => Math.abs(p.guess - result.score);

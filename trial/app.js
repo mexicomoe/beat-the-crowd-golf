@@ -194,7 +194,7 @@ const VIEWS = {
     <h3>Then watch</h3><ul>${li(on.lowFive, `<b>Low ${five.replace(/^./, (x) => x.toUpperCase())}:</b> each of your ${five} takes off ${r.lowFivePerStroke} for every stroke he finishes under par. Over par costs nothing.`)}
     ${li(on.trap, `<b>The ${esc(T.name)}:</b> your golfer’s score on holes ${holesOf(T.holes)} counts. Par ${change(v(0))}. 1 under ${change(v(-1))}. <b>1 over ${change(v(1))}.</b>`)}
     ${li(on.birdies, `<b>Who Birdies Next?</b> Every ${B.everyMin} minutes, pick one of ${WORDS[B.offer]} golfers. A birdie takes off ${B.birdie}. An eagle takes off ${B.eagle}.`)}</ul>
-    ${r.champion.on ? `<h3>Tournament Champion</h3><p>Pick who wins the tournament each time you enter a session. It has its own board and never changes your score. The right pick is worth ${[1, 2, 3, 4].map((k) => `${r.champion.pays[k]} in round ${k}`).join(', ')}. Only your best right pick counts. Ties go to the closest guess of the winning score, then the earliest pick.</p>` : ''}
+    ${r.champion.on ? `<h3>Tournament Champion</h3><p>Pick who wins the tournament. ${r.champion.live ? 'You have one pick. Keep it when you play again, or switch and take that round’s points.' : 'You pick each time you enter a session, and only your best right pick counts.'} It has its own board and never changes your score. The right pick is worth ${[1, 2, 3, 4].map((k) => `${r.champion.pays[k]} in round ${k}`).join(', ')}. Ties go to the closest guess of the winning score, then the earliest pick.</p>` : ''}
     <h3>Got here late?</h3><p>You start near the average score of the fans already playing. Your golfers start at even par, whatever they have done so far. Entry closes ${r.late.closesAtPercent === 50 ? 'halfway' : `${r.late.closesAtPercent}% of the way`} through the session.</p>
     <h3>Your golfer withdrew?</h3><p>If he hasn’t teed off, swap him. If he has, you keep what he earned.</p>`, { back: 'back' });
   },
@@ -222,11 +222,12 @@ const VIEWS = {
       if (!trapAny) b += `<div class="card">Everyone has reached those holes, so there is no pick now.</div>${btn('step', 'Next')}`;
       else if (!F.team.some((id) => !late || G(id).trapOk)) b += `<p>None of your golfers can still play all of it. Go back and swap one.</p>`;
     } else if (F.step === 'champ') {
-      const c = D.champion;
-      b += `<h2>Who wins the tournament?</h2><p>This is a separate prize and never changes your score. Right today is worth <b>${c.points} ${c.points === 1 ? 'point' : 'points'}</b>.</p>
+      const c = D.champion, pr = c.prior;
+      if (pr && F.keep) b += `<h2>Keep your champion?</h2><div class="card"><h3>${esc(pr.golfer)}, ${toParWords(pr.guess)}</h3><p>Worth <b>${pr.points}</b> if he wins. You picked him in round ${pr.round}.</p>${pr.here ? '' : '<p><b>He isn’t on today’s list.</b> Check that he is still playing.</p>'}</div>${btn('step', 'Keep him')}${btn('champKeep', `Switch, for ${c.points} ${c.points === 1 ? 'point' : 'points'}`, 'alt')}`;
+      else b += `<h2>Who wins the tournament?</h2><p>This is a separate prize and never changes your score. Right today is worth <b>${c.points} ${c.points === 1 ? 'point' : 'points'}</b>.</p>
       <label for="champ">Tournament winner</label><select id="champ" data-in="champ"><option value="">Choose a golfer</option>${c.field.map((x) => `<option ${F.champ === x ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>
       <h3 class="center">Guess the winning score</h3><div class="guess"><button data-act="cguess" data-v="-1" aria-label="Lower">−</button><b>${F.cguess == null ? '––' : rel(F.cguess)}</b><button data-act="cguess" data-v="1" aria-label="Higher">+</button></div><p class="muted center">For all four rounds, compared with par. It breaks ties.</p>
-      <label for="contact">Phone or email (optional)</label><input id="contact" data-in="contact" maxlength="80" autocomplete="email" value="${esc(F.contact)}"><p class="muted">Only the scorekeeper sees it, and only to reach you if you win.</p>${btn('step', 'Next')}`;
+      <label for="contact">Phone or email (optional)</label><input id="contact" data-in="contact" maxlength="80" autocomplete="email" value="${esc(F.contact)}"><p class="muted">Only the scorekeeper sees it, and only to reach you if you win.</p>${btn('step', 'Next')}${pr ? btn('champKeep', `Keep ${esc(pr.golfer)} for ${pr.points}`, 'alt') : ''}`;
     } else {
       b += `<h2>What will the lowest score be?</h2><p>The lowest round by a golfer on this card. This only breaks ties. Par is ${D.rules.course.pars.reduce((x, y) => x + y)}.</p>
       <div class="guess"><button data-act="guess" data-v="-1" aria-label="Lower">−</button><b>${F.guess ?? '––'}</b><button data-act="guess" data-v="1" aria-label="Higher">+</button></div>
@@ -298,8 +299,8 @@ const TABS = {
   champ() {
     const C = S.champs, D = S.detail;
     if (!C || C.id !== D.session.event) return '<p class="muted">Loading…</p>';
-    let b = `<h2>${C.result ? `${esc(C.result.winner)} wins at ${toParWords(C.result.score)}` : 'Who wins the tournament?'}</h2><p class="muted">${C.fans} ${C.fans === 1 ? 'fan has' : 'fans have'} picked. Only your best right pick counts.</p>`;
-    b += `<h3>My picks</h3><div class="card lines">${C.mine.map((p) => `<div><b>${esc(p.golfer)}, ${toParWords(p.guess)}</b><span class="num">${C.result ? (C.result.winner === p.golfer ? `${p.points} pts` : '0 pts') : `Worth ${p.points}`}</span><small>Picked in round ${p.round}</small></div>`).join('') || '<div><b>None yet</b><small>You make one each time you enter a session</small></div>'}</div>`;
+    let b = `<h2>${C.result ? `${esc(C.result.winner)} wins at ${toParWords(C.result.score)}` : 'Who wins the tournament?'}</h2><p class="muted">${C.fans} ${C.fans === 1 ? 'fan has' : 'fans have'} picked. ${C.live ? 'Only your latest pick counts.' : 'Only your best right pick counts.'}</p>`;
+    b += `<h3>My picks</h3><div class="card lines">${C.mine.map((p) => `<div><b>${esc(p.golfer)}, ${toParWords(p.guess)}</b><span class="num">${!p.counts ? 'Replaced' : C.result ? (C.result.winner === p.golfer ? `${p.points} pts` : '0 pts') : `Worth ${p.points}`}</span><small>Picked in round ${p.round}</small></div>`).join('') || '<div><b>None yet</b><small>You make one when you enter a session</small></div>'}</div>`;
     if (C.result) b += C.board.length ? `<h3>Final board</h3><table><tbody>${C.board.map((r) => `<tr class="${r.me ? 'me' : ''}"><td>${r.rank}</td><td><b>${esc(r.name)}</b><small>Round ${r.round}, guessed ${toParWords(r.guess)}${r.contact ? `, ${esc(r.contact)}` : ''}</small></td><td class="num">${r.points}</td></tr>`).join('')}</tbody></table>` : '<p>No one picked the winner.</p>';
     else if (C.votes.length) b += `<h3>Most picked</h3><div class="card lines">${C.votes.map(([n, k]) => `<div><b>${esc(n)}</b><span class="num">${k}</span></div>`).join('')}</div>`;
     return b;
@@ -352,12 +353,12 @@ VIEWS.kSection = () => {
   let b = '';
   for (const f of sec.fields) {
     const v = read(R, f.path), d = read(base, f.path);
-    if (f.type === 'yes') { b += `<label>${esc(f.label)}</label>${yesNo(f.path, v)}`; continue; }
+    if (f.type === 'yes') { b += `<label>${esc(f.label)}</label>${yesNo(f.path, v)}${f.help ? `<p class="muted hint">${esc(f.help)}.</p>` : ''}`; continue; }
     const hint = [f.help, f.empty && `Blank means: ${f.empty.toLowerCase()}`, String(v ?? '') !== String(d ?? '') && `Starting value: ${d ?? f.empty.toLowerCase()}`].filter(Boolean).join('. ');
     b += `${small(f.path, esc(f.label), v, f.type === 'number' && f.min >= 0 ? 'inputmode="decimal"' : '')}${hint ? `<p class="muted hint">${esc(hint)}</p>` : ''}`;
   }
   if (sec.groups) {
-    b += '<p class="muted" style="margin-top:14px">The best-ranked golfers fill Group A first, then B.</p>';
+    b += '<p class="muted" style="margin-top:14px">The best-ranked golfers fill Group A first, then B, then C.</p>';
     b += R.groups.map((g, i) => `<div class="card"><h3>Group ${'ABCD'[i]}</h3><p class="muted">Golfers on the card in each round</p><div class="row four">${[0, 1, 2, 3].map((k) => small(`groups.${i}.size.${k}`, `R${k + 1}`, g.size[k], 'inputmode="numeric"')).join('')}</div>
     <div class="row">${small(`groups.${i}.pick`, 'A fan picks', g.pick, 'inputmode="numeric"')}${small(`groups.${i}.goesLow`, 'Goes Low pays', g.goesLow, 'inputmode="decimal"')}</div>${R.groups.length > 1 ? btn('kDropGroup', 'Remove this group', 'danger', `data-v="${i}"`) : ''}</div>`).join('');
     if (R.groups.length < 4) b += btn('kAddGroup', 'Add a group', 'alt');
@@ -372,8 +373,7 @@ VIEWS.kCourse = () => {
   <label for="timezone">Time zone</label><select id="timezone" data-in="edit" data-k="timezone">${zones.map(([z, t]) => opt(z, t, c.timezone)).join('')}</select>
   <label>Morning and afternoon waves in rounds 1 and 2?</label>${yesNo('split', c.split)}
   <h3>Par, ${c.pars.reduce((x, y) => x + y)} in all</h3><p class="muted">Tap a hole to change it.</p><div class="holes">${c.pars.map((p, i) => `<button data-act="kPar" data-v="${i}"><small>${i + 1}</small>${p}</button>`).join('')}</div>
-  <h3>The tough stretch</h3><p class="muted">This is the course’s Bear Trap: 2 to 4 holes in a row where golfers blow up most.</p>${small('trap.name', 'Name', c.trap.name, 'maxlength="24"')}
-  <div class="row"><div><label for="t0">First hole</label><select id="t0" data-in="trap0">${c.pars.map((_, i) => opt(i + 1, i + 1, c.trap.holes[0])).join('')}</select></div><div><label for="tn">How many holes</label><select id="tn" data-in="trapN">${[2, 3, 4].map((k) => opt(k, k, c.trap.holes.length)).join('')}</select></div></div>
+  <h3>The tough holes</h3><p class="muted">This is the course’s Bear Trap. Tap 2 to 4 holes. They don’t have to be in a row.</p><div class="holes">${c.pars.map((_, i) => `<button data-act="kTrap" data-v="${i + 1}" aria-pressed="${c.trap.holes.includes(i + 1)}">${i + 1}</button>`).join('')}</div>${small('trap.name', 'Name', c.trap.name, 'maxlength="24"')}
   <h3>Birdie chance on each hole, in %</h3><p class="muted">Used to offer golfers with similar chances. ${esc(c.note || '')}</p><div class="grid6">${c.birdieRate.map((x, i) => small(`birdieRate.${i}`, i + 1, typeof x === 'number' ? Math.round(x * 1000) / 10 : x, 'inputmode="decimal"')).join('')}</div>${btn('kTypical', 'Fill in typical numbers from par', 'alt')}
   <div class="foot">${btn('kSaveCourse', 'Save course')}</div>`, { back: 'kConsole' });
 };
@@ -458,6 +458,8 @@ const twice = (k, f) => { if (S.sheet?.g === k) { S.sheet = null; f(); } else { 
 const startForm = () => {
   const m = S.detail.me;
   S.form = m ? { champ: m.champ?.g || '', cguess: m.champ?.guess ?? null, contact: m.champ?.contact || '', wgl: m.wgl, team: m.team.map((t) => t.g).filter((id) => id && !G(id).out), trap: m.trap, guess: m.guess, name: m.name } : { champ: '', cguess: null, contact: '', wgl: null, team: [], trap: null, guess: null, name: mem.get('name', '') };
+  const pr = S.detail.champion?.prior;
+  S.form.keep = !!pr && !S.form.champ; S.form.contact ||= pr?.contact || '';
   S.form.step = steps()[0]; S.form.t0 = Date.now(); go('enter');
 };
 async function leap(minutes, stop) { S.busy = true; draw(); await P.skip(minutes, stop); S.busy = false; await refresh(); draw(); }
@@ -473,10 +475,11 @@ const ACT = {
   startEnter: startForm,
   step() {
     const F = S.form, all = steps();
-    if (F.step === 'champ' && (!F.champ || F.cguess == null)) return toast(F.champ ? 'Use + or − to guess the winning score.' : 'Choose who wins the tournament.');
+    if (F.step === 'champ' && !F.keep && (!F.champ || F.cguess == null)) return toast(F.champ ? 'Use + or − to guess the winning score.' : 'Choose who wins the tournament.');
     F.step = all[all.indexOf(F.step) + 1]; draw();
   },
   stepBack() { const all = steps(), i = all.indexOf(S.form.step); if (i < 1) go('play'); else { S.form.step = all[i - 1]; draw(); } },
+  champKeep() { S.form.keep = !S.form.keep; draw(); },
   cguess(v) { const F = S.form; F.cguess = F.cguess == null ? -14 : Math.min(30, Math.max(-50, F.cguess + Number(v))); draw(); },
   rechamp() { if (!S.rechamp) return toast('Choose a golfer.'); send('champion', { golfer: S.rechamp }, 'Saved.'); S.rechamp = ''; },
   wgl(v) {
@@ -505,7 +508,7 @@ const ACT = {
     if (F.guess == null) return toast('Use + or − to guess the lowest score.');
     if (F.name.trim().length < 2) { toast('Give your team a name.'); return $('#team')?.focus(); }
     mem.set('name', F.name);
-    if (await send('enter', { name: F.name, team: F.team, wgl: F.wgl, trap: F.trap, guess: F.guess, champ: { g: F.champ, guess: F.cguess, contact: F.contact }, tookSec: (Date.now() - F.t0) / 1000 }, 'You’re in. Good luck!')) { S.tab = 'mine'; go('play'); }
+    if (await send('enter', { name: F.name, team: F.team, wgl: F.wgl, trap: F.trap, guess: F.guess, champ: F.keep ? { keep: true } : { g: F.champ, guess: F.cguess, contact: F.contact }, tookSec: (Date.now() - F.t0) / 1000 }, 'You’re in. Good luck!')) { S.tab = 'mine'; go('play'); }
     else refresh();
   },
   pick(v) { send('pick', { window: S.detail.window.id, golfer: v }); },
@@ -534,6 +537,7 @@ const ACT = {
   kPar(v) { const c = S.edit.course, i = Number(v), old = c.pars[i]; c.pars[i] = old === 5 ? 3 : old + 1; if (c.birdieRate[i] === TYPICAL_BIRDIE[old]) c.birdieRate[i] = TYPICAL_BIRDIE[c.pars[i]]; draw(); },
   kTypical() { const c = S.edit.course; c.birdieRate = c.pars.map((p) => TYPICAL_BIRDIE[p]); draw(); },
   kAddGroup() { S.edit.rules.groups.push({ size: [5, 5, 5, 5], pick: 0, goesLow: 4 }); draw(); }, kDropGroup(v) { S.edit.rules.groups.splice(Number(v), 1); draw(); },
+  kTrap(v) { const t = S.edit.course.trap, h = Number(v); t.holes = t.holes.includes(h) ? t.holes.filter((x) => x !== h) : [...t.holes, h].sort((a, b) => a - b); draw(); },
   kUp(v) { const t = S.edit.rules.tiebreak, i = Number(v); [t[i - 1], t[i]] = [t[i], t[i - 1]]; draw(); },
   async kSaveRules() {
     const r = structuredClone(S.edit.rules);
@@ -586,7 +590,6 @@ document.addEventListener('click', (e) => {
   if (b.closest('#toast')) $('#toast').classList.remove('on');
   ACT[b.dataset.act]?.(b.dataset.v);
 });
-const trapHoles = (a, n) => { const first = Math.min(a, 19 - n); S.edit.course.trap.holes = Array.from({ length: n }, (_, i) => first + i); draw(); };
 const IN = {
   name: (v) => { S.form.name = v; }, codeText: (v) => { S.sheet.text = v; }, fb: (v) => { S.fb.text = v; },
   champ: (v) => { S.form.champ = v; }, contact: (v) => { S.form.contact = v; }, rechamp: (v) => { S.rechamp = v; },
@@ -594,7 +597,6 @@ const IN = {
   event: (v) => { S.setup.event = v; }, course: (v) => { S.setup.course = v; S.setup.split = S.cfg.courses[v].split && S.setup.round < 3; draw(); },
   round: (v) => { S.setup.round = Number(v); S.setup.split = S.cfg.courses[S.setup.course].split && S.setup.round < 3; draw(); },
   edit: (v, k) => { if (S.edit.course) put(S.edit.course, k, k.startsWith('birdieRate') ? (v.trim() === '' || Number.isNaN(Number(v)) ? v : Number(v) / 100) : v); else put(S.edit.rules, k, v); },
-  trap0: (v) => trapHoles(Number(v), S.edit.course.trap.holes.length), trapN: (v) => trapHoles(S.edit.course.trap.holes[0], Number(v)),
   date: (v) => { S.setup.date = v; }, list: (v) => { S.setup.text = v; }, delay: (v) => { S.delay = v; },
 };
 // A picker keeps the focus after a choice, which would hold back live updates.

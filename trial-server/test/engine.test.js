@@ -6,9 +6,11 @@ import * as E from '../../trial/engine.js';
 import { buildSessions, localTime, parseClock } from '../../trial/field.js';
 
 const ALL = mergeRules(), PGA = COURSES['pga-national'], RULES = sessionRules(ALL, PGA, 1);
+// The worked scores in the rules document use two groups.
+const AB = sessionRules(mergeRules({ groups: [{ id: 'A', size: [3, 3, 3, 3], pick: 1, goesLow: 3 }, { id: 'B', size: [12, 12, 12, 12], pick: 4, goesLow: 4 }] }), PGA, 1);
 export const T0 = localTime('2027-02-25', 6 * 60 + 45, RULES.course.timezone);
 const par = RULES.course.pars;
-export function world(rules = RULES) {
+export function world(rules = AB) {
   const golfers = {};
   let i = 0;
   for (const g of Object.keys(rules.groups)) for (let k = 1; k <= rules.groups[g]; k++) { i++; golfers[g + k] = { id: g + k, name: g + k, group: g, rank: i, tee: T0, start: 1 }; }
@@ -142,7 +144,7 @@ test('one pasted list makes the morning and the afternoon', () => {
   am[18] = '* ' + am[18];
   const r = buildSessions({ text: [...am, ...pm].join('\n'), date: '2027-02-25', round: 1, split: true }, ALL, PGA);
   assert.deepEqual(r.errors, []); assert.deepEqual(r.sessions.map((s) => s.session.name), ['Thursday morning', 'Thursday afternoon']);
-  const g = r.sessions[0].golfers; assert.equal(g.g15.name, 'Am19'); assert.equal(g.g1.group, 'A'); assert.equal(g.g4.group, 'B'); assert.equal(g.g15.group, 'B'); assert.equal(r.sessions[0].field.length, 36);
+  const g = r.sessions[0].golfers; assert.equal(g.g15.name, 'Am19'); assert.equal(g.g1.group, 'A'); assert.equal(g.g4.group, 'B'); assert.equal(g.g15.group, 'C'); assert.equal(r.sessions[0].field.length, 36);
   assert.match(buildSessions({ text: 'Bob, 25:00, 1, 4', date: '2027-02-25', round: 1 }, ALL, PGA).errors[0], /tee time/);
   assert.match(buildSessions({ text: am.slice(0, 9).join('\n'), date: '2027-02-25', round: 1, split: true }, ALL, PGA).errors[0], /needs at least 15/);
   assert.equal(buildSessions({ text: am.join('\n'), date: '2027-01-30', round: 4 }, ALL, PGA).sessions[0].session.name, 'Saturday');
@@ -155,10 +157,16 @@ test('a stretch split by the starting hole starts at its first piece and pays wh
   play(w, 'A1', { 0: -1 }, 18); assert.deepEqual([E.trapResult(w, w.golfers.A1).done, E.trapResult(w, w.golfers.A1).value], [true, 200]);
 });
 
+test('tough holes that are not in a row: the pick closes before the first one a golfer plays', () => {
+  const w = world(sessionRules(ALL, { ...PGA, trap: { name: 'Scattered', holes: [4, 11, 17] } }, 1)), g = w.golfers.A1; g.start = 10;
+  assert.equal(E.trapStart(w, g), 1); play(w, 'A1', { 1: -1, 7: 1, 12: -1 }, 12); assert.equal(E.trapResult(w, g).done, false); assert.equal(E.trapOpen(w, g, T0 + 1), false);
+  play(w, 'A1', { 1: -1, 7: 1, 12: -1 }, 13); assert.deepEqual([E.trapResult(w, g).done, E.trapResult(w, g).toPar, E.trapResult(w, g).value], [true, -1, 200]);
+});
+
 test('a contest that is off scores 0 and needs no pick', () => {
   const all = mergeRules({ 'on.trap': false, 'on.goesLow': false, 'on.lowFive': false, 'on.birdies': false });
   const w = world(sessionRules(all, PGA, 1)); for (const id in w.golfers) play(w, id, under(3));
-  const team = ['A1', 'B1', 'B2', 'B3', 'B4'];
+  const team = ['A1', 'B1', 'B2', 'B3', 'C1'];
   assert.equal(E.checkPicks(w, { team, wgl: null, trap: null, guess: 66 }, T0 - 1, false), null);
   assert.match(E.checkPicks(w, { team, wgl: 'A1', trap: null, guess: 66 }, T0 - 1, false), /no Who Goes Low/);
   assert.equal(E.scoreFan(w, { id: 'f', start: 8300, team: team.map((g) => slot(g)), wgl: null, trap: null }).total, 8300);
@@ -180,5 +188,5 @@ test('settings are checked, and only changes are saved', () => {
   const r = checkRules(x).rules; assert.equal(r.evil, undefined); assert.deepEqual(Object.keys(changes(r)).sort(), ['groups', 'start']); assert.deepEqual(mergeRules(changes(r)), r);
   for (const [f, re] of [[(y) => { y.start = 'x'; }, /Everyone starts/], [(y) => { y.groups[0].pick = 4; }, /Group A/], [(y) => { y.groups = []; }, /1 to 4 groups/], [(y) => { y.birdiesNext.openMin = 20; }, /close before/], [(y) => { y.tiebreak = ['guess']; }, /tiebreaker/], [(y) => { y.lowFivePerStroke = 0.333; }, /two decimals/]]) { const y = mergeRules(); f(y); assert.match(checkRules(y).error, re); }
   for (const id in COURSES) assert.equal(checkCourse(COURSES[id]).error, undefined);
-  assert.match(checkCourse({ ...PGA, pars: [4] }).error, /par/); assert.match(checkCourse({ ...PGA, trap: { name: 'Xyz', holes: [1, 3] } }).error, /in a row/);
+  assert.match(checkCourse({ ...PGA, pars: [4] }).error, /par/); assert.match(checkCourse({ ...PGA, trap: { name: 'Xyz', holes: [3] } }).error, /2 to 4/); assert.deepEqual(checkCourse({ ...PGA, trap: { name: 'Xyz', holes: [4, 11, 17] } }).course.trap.holes, [4, 11, 17]);
 });

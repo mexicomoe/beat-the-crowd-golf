@@ -4,18 +4,18 @@ import { COURSES } from './courses.js';
 
 const n = (path, label, min, max, step = 1, more = {}) => ({ path, label, type: 'number', min, max, step, ...more });
 const yes = (path, label) => ({ path, label, type: 'yes' });
-export const TIEBREAKS = { guess: 'Closest lowest-score guess', trap: 'Most strokes off from the tough stretch', birdies: 'Most strokes off from birdie picks', entry: 'Earliest entry' };
+export const TIEBREAKS = { guess: 'Closest lowest-score guess', trap: 'Most strokes off from the tough holes', birdies: 'Most strokes off from birdie picks', entry: 'Earliest entry' };
 export const SECTIONS = [
   { title: 'Starting score', fields: [n('start', 'Everyone starts at', 40, 150, 0.25), n('floor', 'Lowest possible score', 0, 150, 0.25, { empty: 'No floor' })] },
   { title: 'Groups and Who Goes Low', groups: true, fields: [yes('on.goesLow', 'Play Who Goes Low')] },
   { title: 'Low Five', fields: [yes('on.lowFive', 'Play Low Five'), n('lowFivePerStroke', 'Strokes off per stroke under par', 0, 5, 0.05)] },
-  { title: 'Bear Trap, or the tough stretch at another course', fields: [yes('on.trap', 'Play it'),
+  { title: 'Bear Trap, or the tough holes at another course', fields: [yes('on.trap', 'Play it'),
     ...[['-3', '3 or more under'], ['-2', '2 under'], ['-1', '1 under'], ['0', 'Even'], ['1', '1 over'], ['2', '2 over'], ['3', '3 or more over']].map(([k, l]) => n(`trapPays.${k}`, `${l}: strokes off`, -10, 10, 0.25, k > 0 ? { help: 'Minus adds strokes' } : {}))] },
   { title: 'Who Birdies Next', fields: [yes('on.birdies', 'Play it'), n('birdiesNext.birdie', 'Strokes off for a birdie', 0, 5, 0.05), n('birdiesNext.eagle', 'Strokes off for an eagle or better', 0, 10, 0.05),
     n('birdiesNext.limit', 'Most strokes off in one session', 0, 50, 0.25, { empty: 'No limit' }), n('birdiesNext.firstAfterMin', 'First pick, minutes after the first tee time', 5, 240), n('birdiesNext.everyMin', 'Minutes between picks', 10, 120),
     n('birdiesNext.openMin', 'Minutes each pick stays open', 1, 60), n('birdiesNext.offer', 'Golfers offered', 2, 8), n('birdiesNext.minOffer', 'Skip it with fewer golfers than', 2, 8),
     n('birdiesNext.maxSpread', 'Widest gap in birdie chance (0.10 is 10 points)', 0, 1, 0.01), n('birdiesNext.staleAfterMin', 'Leave out a golfer with no score in this many minutes', 10, 120, 1, { empty: 'Off' })] },
-  { title: 'Tournament Champion (needs a sponsor)', fields: [yes('champion.on', 'Play it, on its own board'), ...[1, 2, 3, 4].map((k) => n(`champion.pays.${k}`, `Points for the right pick in round ${k}`, 0, 100))] },
+  { title: 'Tournament Champion (needs a sponsor)', fields: [yes('champion.on', 'Play it, on its own board'), { ...yes('champion.live', 'One pick that a fan can switch later'), help: 'Yes: a new pick replaces the old one and pays that round’s points. No: a fan picks every session and the best right pick counts' }, ...[1, 2, 3, 4].map((k) => n(`champion.pays.${k}`, `Points for the right pick in round ${k}`, 0, 100))] },
   { title: 'Late players', fields: [n('late.plus', 'Start at the average, plus', 0, 5, 0.05), yes('late.neverAboveStart', 'Never start above the normal starting score'), n('late.closesAtPercent', 'Entry closes this far into the session (%)', 5, 100)] },
   { title: 'Ties', tiebreak: true, fields: [n('guess.min', 'Lowest guess allowed', 40, 72), n('guess.max', 'Highest guess allowed', 60, 100)] },
   { title: 'Session times', fields: [{ path: 'split.lastMorningTee', label: 'Last morning tee time', type: 'time' }, n('finishAfterLastTeeMin.early', 'Minutes from last tee time to finish, rounds 1 and 2', 120, 480),
@@ -86,8 +86,8 @@ export function checkCourse(c) {
   if (!Array.isArray(c.pars) || c.pars.length !== 18 || c.pars.some((p) => !whole(p, 3, 6))) return { error: 'Every hole needs a par from 3 to 6.' };
   if (!Array.isArray(c.birdieRate) || c.birdieRate.length !== 18 || c.birdieRate.some((x) => !(typeof x === 'number' && x >= 0 && x <= 1))) return { error: 'Every hole needs a birdie chance from 0 to 100%.' };
   const h = c.trap?.holes;
-  if (!Array.isArray(h) || h.length < 2 || h.length > 4 || !h.every((x, i) => whole(x, 1, 18) && (!i || x === h[i - 1] + 1))) return { error: 'The tough stretch must be 2 to 4 holes in a row.' };
-  if (trapName.length < 3) return { error: 'Name the tough stretch.' };
+  if (!Array.isArray(h) || h.length < 2 || h.length > 4 || !h.every((x, i) => whole(x, 1, 18) && (!i || x > h[i - 1]))) return { error: 'Choose 2 to 4 tough holes.' };
+  if (trapName.length < 3) return { error: 'Name the tough holes.' };
   return { course: { id, name, timezone, split: !!c.split, pars: c.pars.slice(), birdieRate: c.birdieRate.map((x) => Math.round(x * 1000) / 1000), trap: { name: trapName, holes: h.slice() }, note: text(c.note, 300) } };
 }
 export const mergeCourses = (saved = {}) => ({ ...clone(COURSES), ...clone(saved) });

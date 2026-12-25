@@ -1,6 +1,6 @@
 // Keeps a copy of the app on the phone so it opens on weak course signal.
 // It always tries for the newest version first, and never stores scores.
-const CACHE = 'btc-trial-3';
+const CACHE = 'btc-trial-4';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'rules.js', 'settings.js', 'courses.js', 'engine.js', 'field.js', 'handler.js', 'practice.js', 'manifest.webmanifest',
   'fonts/inter-400.woff2', 'fonts/inter-600.woff2', 'fonts/inter-700.woff2', 'fonts/barlow-500.woff2', 'fonts/barlow-600.woff2', 'fonts/barlow-700.woff2', 'icons/icon-192.png', 'icons/qr.svg'];
 self.addEventListener('install', (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting())));

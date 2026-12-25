@@ -1,5 +1,5 @@
 // The starting values for the game. The scorekeeper can change any of them in the app
-// (Scorekeeper, then Rules and payouts), and only what they changed is saved.
+// (Scorekeeper, then Admin Console), and only what they changed is saved.
 // A session keeps the values it was created with, so a change affects new sessions only.
 // D1 to D13 are the defaults listed in the release 5 rules document.
 export const RULES = {
@@ -9,12 +9,13 @@ export const RULES = {
   // The best-ranked golfers fill Group A first.
   groups: [
     { id: 'A', size: [3, 3, 3, 3], pick: 1, goesLow: 3 },
-    { id: 'B', size: [12, 12, 12, 12], pick: 4, goesLow: 4 },
+    { id: 'B', size: [9, 9, 9, 9], pick: 3, goesLow: 4 },
+    { id: 'C', size: [3, 3, 3, 3], pick: 1, goesLow: 6 },
   ],
   on: { goesLow: true, lowFive: true, trap: true, birdies: true }, // a contest that is off scores 0 and is hidden
   lowFivePerStroke: 0.25,                      // strokes off per stroke under par
   guess: { min: 55, max: 80 },
-  // To par on the course's three-hole stretch -> strokes off. The ends also cover anything beyond them.
+  // To par on the course's tough holes -> strokes off. The ends also cover anything beyond them.
   trapPays: { '-3': 3, '-2': 2.5, '-1': 2, '0': 1, '1': -0.5, '2': -1, '3': -1.5 },
   birdiesNext: {
     firstAfterMin: 30, everyMin: 20, openMin: 5,
@@ -30,7 +31,9 @@ export const RULES = {
   split: { lastMorningTee: '10:00' },          // used when a day is split into morning and afternoon
   finishAfterLastTeeMin: { early: 285, weekend: 250 }, // rounds 1 and 2, rounds 3 and 4
   // D11 and D13: a separate board with its own prize. Points for picking the winner in rounds 1 to 4.
-  champion: { on: false, pays: { 1: 5, 2: 3, 3: 2, 4: 1 } },
+  // live: a fan has one pick and may switch it in a later session, for that round's points.
+  // Not live: a new pick every session, and the best right one counts.
+  champion: { on: false, live: true, pays: { 1: 5, 2: 3, 3: 2, 4: 1 } },
   swapMin: 10,                                 // least time a fan gets to swap out a withdrawn golfer
 };
 // Built one way, with no switch: D4 (a birdie pick names one hole), D5 (no hole-in-one bonus),

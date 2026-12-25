@@ -6,7 +6,7 @@ The game people play is in `trial/`. This folder holds the part that lets phones
 |---|---|
 | `trial/rules.js` | The starting value of every rule and payout. Day to day, change them in the app's Admin Console |
 | `trial/settings.js` | What the Admin Console can edit, with limits |
-| `trial/courses.js` | Pars, birdie rates and the tough stretch for each course |
+| `trial/courses.js` | Pars, birdie rates and the tough holes for each course |
 | `trial/engine.js` | The scoring rules (release 5) |
 | `trial/handler.js` | The game server: entries, deadlines, withdrawals, birdie picks |
 | `trial/field.js` | Turns a pasted list of golfers into sessions and cards |
