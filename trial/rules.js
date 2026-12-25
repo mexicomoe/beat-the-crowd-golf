@@ -6,11 +6,12 @@ export const RULES = {
   start: 83,                                   // D1: starting score
   floor: null,                                 // D2: lowest possible score. null = no floor
   // D6 and D12: golfers on the card in rounds 1 to 4, how many a fan needs, and what Who Goes Low pays.
-  // The best-ranked golfers fill Group A first.
+  // Golfers are ranked by how good they were before the tournament and fill Group A first.
+  // skip: how many are left off just above the group, so ranks 11 to 20 are not on the card.
   groups: [
-    { id: 'A', size: [3, 3, 3, 3], pick: 1, goesLow: 3 },
-    { id: 'B', size: [9, 9, 9, 9], pick: 3, goesLow: 4 },
-    { id: 'C', size: [3, 3, 3, 3], pick: 1, goesLow: 6 },
+    { id: 'A', skip: 0, size: [4, 4, 4, 4], pick: 1, goesLow: 3 },
+    { id: 'B', skip: 0, size: [6, 6, 6, 6], pick: 3, goesLow: 4 },
+    { id: 'C', skip: 10, size: [5, 5, 5, 5], pick: 1, goesLow: 6 },
   ],
   on: { goesLow: true, lowFive: true, trap: true, birdies: true }, // a contest that is off scores 0 and is hidden
   lowFivePerStroke: 0.25,                      // strokes off per stroke under par

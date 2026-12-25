@@ -1,6 +1,6 @@
 // Turns a pasted list of golfers into one or two sessions.
-// One golfer per line: name, tee time, starting hole, rank, tiebreak rank (optional).
-// Put * in front of the defending champion.
+// One golfer per line: name, tee time, starting hole, rank (1 is best, blank if he has none).
+// Rounds 2 to 4 also need his score to par so far. Put * in front of the defending champion.
 import { entryCloses } from './engine.js';
 import { sessionRules } from './settings.js';
 
@@ -29,6 +29,32 @@ export function parseClock(s) {
 
 const num = (s) => (/^e$/i.test(s) ? 0 : /^[+-]?\d+(\.\d+)?$/.test(s) ? Number(s) : null);
 
+// Fills the groups from the session's ranked golfers. From round 2, the session's leader is always on it.
+function makeCard(list, rules, hasLeader) {
+  const sorted = list.slice().sort((a, b) => a.rank - b.rank || a.score - b.score);
+  const ids = Object.keys(rules.groups), last = ids.at(-1), second = ids[1] || last, above = ids.at(-2) || last;
+  const groups = {}, from = {}, used = new Set();
+  let at = 0;
+  for (const k of ids) { at += rules.skips[k]; from[k] = at; at += rules.groups[k]; }
+  const fill = (k) => {
+    // From the group's first rank down. A short list is filled from the closest golfers above.
+    const order = [...sorted.slice(from[k]), ...sorted.slice(0, from[k]).reverse()].filter((r) => !used.has(r));
+    groups[k] = order.slice(0, rules.groups[k]).sort((a, b) => sorted.indexOf(a) - sorted.indexOf(b));
+    for (const r of groups[k]) used.add(r);
+  };
+  const put = (k, r, keep) => { const i = groups[k].findLastIndex((x) => x !== keep); used.delete(groups[k][i]); groups[k][i] = r; used.add(r); };
+  const best = Math.min(...sorted.map((r) => r.score));
+  // A leader who isn't in the first two groups takes the last place in the second. The defending champion is always on too.
+  const leader = hasLeader && best < 9999 ? sorted.find((r) => r.score === best) : null;
+  for (const k of ids) {
+    fill(k);
+    if (k === second && leader && !used.has(leader)) put(k, leader);
+  }
+  const champ = sorted.find((r) => r.champ);
+  if (champ && !used.has(champ)) put(sorted.indexOf(champ) < from[last] && groups[above].some((r) => r !== leader) ? above : last, champ, leader);
+  return ids.flatMap((group) => groups[group].map((r) => ({ r, group, rank: sorted.indexOf(r) + 1 })));
+}
+
 // req = { text, date, round: 1 to 4, split: true for a morning and an afternoon session }
 export function buildSessions(req, allRules, course) {
   const errors = [], rows = [], tz = course.timezone, { date, round } = req;
@@ -40,14 +66,15 @@ export function buildSessions(req, allRules, course) {
     const p = line.split(/\t|,/).map((x) => x.trim().replace('\u2212', '-'));
     const champ = p[0].startsWith('*');
     const name = p[0].replace(/^\*\s*/, '').slice(0, 40);
-    const mins = parseClock(p[1]), start = Number(p[2]), rank = num(p[3] || ''), tie = p[4] ? num(p[4]) : 9999;
-    const bad = !name ? 'no name' : mins == null ? 'tee time not understood' : ![1, 10].includes(start) ? 'starting hole must be 1 or 10' : rank == null ? 'rank must be a number' : tie == null ? 'tiebreak must be a number' : null;
+    const mins = parseClock(p[1]), start = Number(p[2]), rank = p[3] ? Number(p[3]) : 9999, score = p[4] ? num(p[4]) : 9999;
+    const bad = !name ? 'no name' : mins == null ? 'tee time not understood' : ![1, 10].includes(start) ? 'starting hole must be 1 or 10' : !Number.isInteger(rank) || rank < 1 ? 'rank must be a whole number, and 1 is best' : score == null ? 'score must be to par, such as -5' : null;
     if (bad) return errors.push(`Line ${i + 1} (${line.trim().slice(0, 40)}): ${bad}.`);
     if (rows.some((r) => r.name.toLowerCase() === name.toLowerCase())) return errors.push(`Line ${i + 1}: ${name} is listed twice.`);
-    rows.push({ name, mins, start, rank, tie, champ });
+    rows.push({ name, mins, start, rank, score, champ });
   });
   if (!rows.length && !errors.length) errors.push('Paste the list of golfers first.');
   if (rows.filter((r) => r.champ).length > 1) errors.push('Only one golfer can be marked * as defending champion.');
+  if (round > 1 && rows.length && rows.every((r) => r.score === 9999) && !errors.length) errors.push('Add each golfer’s score to par after his rank, so the leader is on the card.');
   if (errors.length) return { errors, sessions: [] };
 
   const dayName = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][new Date(`${date}T12:00:00Z`).getUTCDay()];
@@ -62,16 +89,12 @@ export function buildSessions(req, allRules, course) {
   for (const [part, name, list] of parts) {
     if (!list.length) continue;
     if (list.length < size) { errors.push(`${name} has ${list.length} golfers. It needs at least ${size}.`); continue; }
-    const sorted = list.slice().sort((a, b) => a.rank - b.rank || a.tie - b.tie);
-    const card = sorted.slice(0, size);
-    const champ = sorted.find((r) => r.champ);
-    if (champ && !card.includes(champ)) card[size - 1] = champ;
+    const card = makeCard(list, rules, round > 1);
     const golfers = {};
-    let i = 0;
-    for (const group in rules.groups) for (let k = 0; k < rules.groups[group]; k++, i++) {
-      const r = card[i], id = `g${i + 1}`;
-      golfers[id] = { id, name: r.name, group, rank: i + 1, tee: localTime(date, r.mins, tz), start: r.start, champ: r.champ || undefined };
-    }
+    card.forEach(({ r, group, rank }, i) => {
+      const id = `g${i + 1}`;
+      golfers[id] = { id, name: r.name, group, rank, tee: localTime(date, r.mins, tz), start: r.start, champ: r.champ || undefined };
+    });
     // Session times come from everyone who tees off in it, not only the golfers on the card.
     const tees = list.map((r) => localTime(date, r.mins, tz));
     sessions.push({ part, field, golfers, session: { date, round, part, name, firstTee: Math.min(...tees), closes: entryCloses(rules, tees, round >= 3), status: 'draft', rules } });

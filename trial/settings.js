@@ -58,9 +58,10 @@ export function checkRules(input) {
   }
   const gs = input.groups;
   if (!Array.isArray(gs) || !gs.length || gs.length > 4) return { error: 'Use 1 to 4 groups.' };
-  r.groups = gs.map((g, i) => ({ id: 'ABCD'[i], size: [0, 1, 2, 3].map((k) => g?.size?.[k]), pick: g?.pick, goesLow: g?.goesLow }));
+  r.groups = gs.map((g, i) => ({ id: 'ABCD'[i], skip: g?.skip ?? 0, size: [0, 1, 2, 3].map((k) => g?.size?.[k]), pick: g?.pick, goesLow: g?.goesLow }));
   for (const g of r.groups) {
     if (!g.size.every((x) => whole(x, 1, 40))) return { error: `Group ${g.id}: use 1 to 40 golfers.` };
+    if (!whole(g.skip, 0, 60)) return { error: `Group ${g.id}: leave off 0 to 60 golfers.` };
     if (!whole(g.pick, 0, 8) || g.pick > Math.min(...g.size)) return { error: `Group ${g.id}: a fan can't pick more golfers than the group has.` };
     if (typeof g.goesLow !== 'number' || !(g.goesLow >= 0 && g.goesLow <= 20)) return { error: `Group ${g.id}: Who Goes Low pays 0 to 20.` };
     g.goesLow = Math.round(g.goesLow * 100) / 100;
@@ -96,5 +97,5 @@ export const mergeCourses = (saved = {}) => ({ ...clone(COURSES), ...clone(saved
 export function sessionRules(rules, course, round) {
   const pick = (f) => Object.fromEntries(rules.groups.map((g) => [g.id, f(g)]));
   const { trapPays, ...rest } = clone(rules);
-  return { ...rest, groups: pick((g) => g.size[round - 1]), picks: pick((g) => g.pick), whoGoesLow: pick((g) => g.goesLow), trap: { ...course.trap, pays: trapPays }, course };
+  return { ...rest, groups: pick((g) => g.size[round - 1]), skips: pick((g) => g.skip), picks: pick((g) => g.pick), whoGoesLow: pick((g) => g.goesLow), trap: { ...course.trap, pays: trapPays }, course };
 }

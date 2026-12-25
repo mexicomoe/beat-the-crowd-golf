@@ -10,6 +10,7 @@ The game people play is in `trial/`. This folder holds the part that lets phones
 | `trial/engine.js` | The scoring rules (release 5) |
 | `trial/handler.js` | The game server: entries, deadlines, withdrawals, birdie picks |
 | `trial/field.js` | Turns a pasted list of golfers into sessions and cards |
+| `trial/replay.js` | Turns a real past session into a fast-forward one that scores itself |
 | `trial/practice.js` | Practice mode: the same server, running in the browser with made-up golfers |
 | `trial/app.js` | The screens |
 | `trial/config.js` | The address of the hosted server. Empty means practice only |
@@ -28,13 +29,28 @@ The Supabase project is `btc-golf-trial`.
 - **App:** `trial/config.js` holds the function's address.
 - **Scorekeeper's phone:** open `…/trial/#keeper=THE_KEY` once.
 
-A free Supabase project pauses after 7 days without use, so open it again the week of the trial.
+A free Supabase project pauses after about a week with little use. The database job `keep-awake` asks the server for its session list every 3 hours to prevent that. It is at the end of `schema.sql`.
 
 ## Admin Console
 
 Open the scorekeeper link, then **Admin Console**. Changes are saved in the database and apply to sessions that aren't open yet. An open session keeps the rules it opened with.
 
 Courses come from `courses.js` until edited in the console. The payouts were set for PGA National only. Where a tournament uses several courses on one day, set up a session with only the golfers playing one course.
+
+## The list of golfers
+
+One golfer per line: name, tee time, starting hole, rank, and from round 2 his score to par so far. Put `*` before the defending champion.
+
+- **Rank** is the golfer's standing by player rating before the tournament, and 1 is best. Use the same ranks for all four rounds. Leave it blank for a golfer with no rating.
+- The app makes the groups: ranks 1 to 4, 5 to 10, and 21 to 25 among the golfers in that session.
+- From round 2 the session's leader is always on the card, and the defending champion always is.
+- With fewer than 25 golfers in a session, Group C is filled from the closest golfers above, so its longshots are less long.
+
+## Replays
+
+A replay plays a real past session in 5 to 45 minutes, on everyone's own phone. Scores load by themselves, so the scorekeeper can play too. Set one up from the Scorekeeper screen.
+
+The past scores are saved in the database with the `keeper.savePast` action. Keep them out of this repository, which is public, or players could look up the results. Finish times for each hole are estimated. Tournament Champion is always off in a replay.
 
 ## Choices that go beyond the rules document
 
