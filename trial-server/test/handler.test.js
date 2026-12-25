@@ -242,6 +242,10 @@ test('a replay: scores load by themselves, nobody can see ahead, and it finishes
   assert.ok(T.wins.size >= 10, `windows ${T.wins.size}`); assert.equal(r.detail.session.status, 'final');
   assert.deepEqual([r.detail.board[0].name, r.detail.board[0].wgl], ['Team 2', 4]);                // rank 5 went lowest
   await T.bad(T.keep('startIn', { minutes: 5 }), /already started/);
+  // One that nobody watched still shows as over, then leaves the list.
+  const two = await T.ok({ action: 'keeper.replay', ...K, past: 'one', minutes: 5, wait: 1 });
+  const row = async () => (await T.ok({ action: 'state' })).sessions.find((s) => s.id === two.made);
+  assert.equal((await row()).status, 'open'); T.now += 8 * MIN; assert.equal((await row()).status, 'final'); T.now += 121 * MIN; assert.equal(await row(), undefined);
 });
 
 test('late game: after the last tee-off, fans are ranked only against each other', async () => {

@@ -279,7 +279,7 @@ const TABS = {
     }
     if (now() < s.firstTee && s.status === 'open') {
       return `<h2>You’re in, ${esc(me.name)}</h2><p>${s.replay ? `Play starts in <b>${until(s.firstTee)}</b>` : `Play starts at ${clock(s.firstTee, true)}`}. You can change your picks until then.</p>${s.replay ? `<p>Keep this open. The whole day of golf takes about ${s.replay.minutes} minutes, and scores load by themselves.</p>` : ''}<div class="card lines">${me.team.map((t) => `<div><b>${nm(t.g)}</b><span class="tag">${[t.g === me.wgl && 'Goes low', t.g === me.trap && D.rules.trap.name].filter(Boolean).join(', ')}</span></div>`).join('')}<div><b>Lowest score guess</b><span class="num">${me.guess}</span></div></div>
-      ${D.next ? `<p class="muted">First birdie pick: ${clock(D.next, true)}. A new one opens every ${dur(D.rules.birdiesNext.everyMin)} and stays open for ${dur(D.rules.birdiesNext.openMin)}.</p>` : ''}${btn('startEnter', 'Change my picks', 'alt')}${codeNote()}`;
+      ${D.next ? `<p class="muted">First birdie pick: ${clock(D.next, true)}. A new one opens every ${dur(D.rules.birdiesNext.everyMin)} and stays open for ${dur(D.rules.birdiesNext.openMin)}.</p>` : ''}${btn('startEnter', 'Change my picks', 'alt')}${s.replay && S.key ? btn('kOpen', 'Invite friends or change the start', 'alt', `data-v="${esc(D.id)}"`) : ''}${codeNote()}`;
     }
     const row = D.board.find((r) => r.me), game = D.board.filter((r) => r.lateGame === row.lateGame), sc = me.score, tr = me.trap ? G(me.trap) : null;
     let b = `<div class="score"><b>${two(sc.total)}</b><span>${row.rank === 1 && fin ? (row.lateGame ? 'You won the late game!' : 'You won!') : `${row.tied && !fin ? 'T' : ''}${row.rank} of ${game.length}`}<small>${row.lateGame ? 'Late game. ' : ''}${me.late ? `Started at ${two(me.start)}` : `Started at ${me.start}`}</small></span></div>`;
@@ -345,7 +345,7 @@ VIEWS.kReplay = () => {
   <label>Show the golfers’ real names?</label>${pick('realNames', [['', 'No'], ['1', 'Yes']], R.realNames)}<p class="muted hint">With real names, anyone can look up what happened.</p>
   ${btn('kMakeReplay', 'Open it for friends')}`, { back: 'k' });
 };
-VIEWS.kShare = () => page('Invite players', '', `<img class="qr" src="icons/qr.svg" alt="QR code for the game"><p class="center">${esc(APP_URL)}</p><p class="muted center">This is the player link. It does not give anyone scorekeeper access.</p>`, { back: 'k' });
+VIEWS.kShare = () => page('Invite players', '', `<img class="qr" src="icons/qr.svg" alt="QR code for the game"><p class="center">${esc(APP_URL)}</p><p class="muted center">This is the player link. It does not give anyone scorekeeper access.</p>`, { back: S.sid && !P ? 'kBackToRun' : 'k' });
 const opt = (v, t, cur) => `<option value="${esc(v)}" ${String(cur) === String(v) ? 'selected' : ''}>${esc(t)}</option>`;
 const yesNo = (key, v) => `<div class="row">${[[1, 'Yes'], [0, 'No']].map(([x, t]) => `<button class="g center" data-act="yes" data-v="${esc(key)}:${x}" aria-pressed="${!!v === !!x}">${t}</button>`).join('')}</div>`;
 VIEWS.kSetup = () => {
@@ -420,8 +420,9 @@ const KT = {
     const D = S.detail, s = D.session;
     if (s.replay && s.status === 'open') {
       const wait = now() < s.firstTee;
-      return `${wait ? `<h2>Starts in ${until(s.firstTee)}</h2><p>${D.board.length} ${D.board.length === 1 ? 'player is' : 'players are'} in.</p>${btn('kStartIn', 'Start in 1 minute', '', 'data-v="1"')}${btn('kStartIn', 'Wait 5 minutes from now', 'alt', 'data-v="5"')}${btn('kShare', 'Show the QR code', 'alt')}` : '<h2>Scores are loading by themselves</h2>'}
-      ${btn('toFan', 'Play along', 'alt')}${TABS.board()}`;
+      const mine = D.me ? btn('playThis', wait ? 'See my picks' : 'See my score') : now() < s.closes ? btn('playThis', 'Make my picks') : '';
+      return `${wait ? `<h2>Starts in ${until(s.firstTee)}</h2><p>${D.board.length} ${D.board.length === 1 ? 'player is' : 'players are'} in.</p>${mine}<h3>Friends</h3>${btn('kShare', 'Show the QR code to join', 'alt')}<h3>Start time</h3>${btn('kStartIn', 'Start in 1 minute', 'alt', 'data-v="1"')}${btn('kStartIn', 'Wait 5 minutes from now', 'alt', 'data-v="5"')}` : `<h2>Scores are loading by themselves</h2>${mine}`}
+      ${TABS.board()}`;
     }
     if (s.status !== 'open') return `<h2>${status(s)[0]}</h2><p>Scores are locked.</p>${TABS.board()}`;
     let b = D.keeper.allDone ? `<div class="card live"><h3>Every golfer is done</h3><p>Check the totals against the leaderboard first. After this, nothing can change.</p>${btn('kFinal', S.sheet?.g === 'final' ? 'Tap again to finish' : 'Finish and name the winner')}</div>` : '';
@@ -564,9 +565,11 @@ const ACT = {
   k() { if (!P) S.sid = null; go('k'); refresh(); },
   kReplay() { S.replay = { past: S.pasts?.[0], minutes: 30, wait: 10, realNames: '' }; go('kReplay'); loadConfig().then(() => { S.replay.past ||= S.pasts?.[0]; draw(); }); },
   rSet(v) { const i = v.indexOf(':'); S.replay[v.slice(0, i)] = v.slice(i + 1); draw(); },
-  async kMakeReplay() { const R = S.replay; if (await send('keeper.replay', { past: R.past, minutes: Number(R.minutes), wait: Number(R.wait), realNames: !!R.realNames }, 'It’s open. Friends can join now.')) go('k'); },
+  async kMakeReplay() { const R = S.replay; if (await send('keeper.replay', { past: R.past, minutes: Number(R.minutes), wait: Number(R.wait), realNames: !!R.realNames }, 'It’s open. Friends can join now.')) { S.sid = S.data.made; S.detail = null; S.kTab = 'scores'; go('kRun'); await refresh(); } },
+  playThis() { S.tab = 'mine'; if (!S.detail.me && now() < S.detail.session.closes) startForm(); else go('play'); refresh(); },
   kLetIn(v) { send('keeper.letIn', { fan: v }, 'For 30 minutes, a new phone can use that email. Check who they are first.'); },
   kForget() { twice('forget', () => send('keeper.forgetEmails', { config: true }, 'Every email is deleted.')); },
+  kBackToRun() { go('kRun'); refresh(); },
   kStartIn(v) { send('keeper.startIn', { minutes: Number(v) }, 'Start time changed.'); },
   kOpen(v) { S.sid = v; if (S.detail?.id !== v) S.detail = null; S.kTab = 'scores'; go('kRun'); refresh(); },
   async kSetup() { go('kSetup'); await loadConfig(); }, kShare() { go('kShare'); },
