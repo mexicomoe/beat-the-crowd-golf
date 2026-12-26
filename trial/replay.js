@@ -4,8 +4,12 @@ import { MIN, playOrder } from './engine.js';
 import { buildSessions } from './field.js';
 import { mergeRules } from './settings.js';
 
-export const NAMES = ['Cal Whitaker', 'Diego Marsh', 'Owen Tillery', 'Ben Castellan', 'Ty Lindqvist', 'Marcus Vane', 'Joon Harlow', 'Pete Okafor', 'Sam Brightwater',
-  'Luke Farraday', 'Nico Penhall', 'Drew Santoro', 'Will Ashgrove', 'Theo Rusk', 'Gabe Holloway'];
+const FIRST = ['Cal', 'Diego', 'Owen', 'Ben', 'Ty', 'Marcus', 'Joon', 'Pete', 'Sam', 'Luke', 'Nico', 'Drew', 'Will', 'Theo', 'Gabe', 'Eli', 'Rory', 'Hugo', 'Max', 'Ian', 'Leo', 'Kit', 'Noah', 'Abe', 'Finn', 'Reed', 'Otis', 'Jude', 'Seth', 'Andre'];
+const LAST = ['Whitaker', 'Marsh', 'Tillery', 'Castellan', 'Lindqvist', 'Vane', 'Harlow', 'Okafor', 'Brightwater', 'Farraday', 'Penhall', 'Santoro', 'Ashgrove', 'Rusk', 'Holloway', 'Dunmore', 'Kessler', 'Abara', 'Winslow', 'Yates',
+  'Fontaine', 'Greaves', 'Ibarra', 'Jessup', 'Kimura', 'Lockhart', 'Mercer', 'Novak', 'Ortega', 'Prescott', 'Quill', 'Radford', 'Sorrell', 'Tanaka', 'Underhill', 'Vickers', 'Wexford', 'Yarrow', 'Zeller', 'Bellamy',
+  'Alder', 'Birch', 'Corrigan', 'Delmar', 'Eastwick', 'Fenner', 'Galloway', 'Hartigan', 'Inglis', 'Jarrow', 'Keating', 'Lomax', 'Maddox', 'Norwood', 'Oakes', 'Pruitt', 'Quimby', 'Rollins', 'Sterling', 'Thorne', 'Upton', 'Varga', 'Westbrook', 'Yost', 'Zimmer', 'Archer', 'Bowden', 'Crane', 'Dalton', 'Everly', 'Foss', 'Granger'];
+// Made-up golfers, all different.
+export const NAMES = Array.from({ length: 120 }, (_, i) => `${FIRST[i % 30]} ${LAST[(i + 11 * Math.floor(i / 72)) % 72]}`);
 export const LENGTHS = [5, 20, 30, 45];
 
 // past = { round, course, golfers: [{ name, tee: 'H:MM', start, rank, score, champ, strokes: [hole 1 to 18], done: [minutes after his tee time, hole 1 to 18] }] }

@@ -55,6 +55,26 @@ function makeCard(list, rules, hasLeader) {
   return ids.flatMap((group) => groups[group].map((r) => ({ r, group, rank: sorted.indexOf(r) + 1 })));
 }
 
+// The whole field. The second group takes everyone the others don't. Each group features its best-rated golfers,
+// and the leader and the defending champion are featured in place of the lowest-rated ones in their own group.
+function makeField(list, rules, hasLeader) {
+  const sorted = list.slice().sort((a, b) => a.rank - b.rank || a.score - b.score), N = sorted.length;
+  const ids = Object.keys(rules.groups), big = ids[1] || ids[0], last = ids.length > 2 ? ids.at(-1) : null, n = {};
+  for (const k of ids) if (k !== big) n[k] = k === last ? Math.max(rules.field.lastMin, Math.round(N / rules.field.lastShare)) : rules.groups[k];
+  n[big] = N - Object.values(n).reduce((a, b) => a + b, 0);
+  const best = Math.min(...sorted.map((r) => r.score)), leader = hasLeader && best < 9999 ? sorted.find((r) => r.score === best) : null;
+  const must = [leader, sorted.find((r) => r.champ)].filter(Boolean), all = N <= Object.values(rules.groups).reduce((a, b) => a + b, 0);
+  let at = 0;
+  return ids.flatMap((group) => {
+    const mine = sorted.slice(at, at += Math.max(0, n[group])), feat = mine.slice(0, rules.groups[group]);
+    for (const r of must) if (mine.includes(r) && !feat.includes(r)) {
+      const weakest = feat.findLastIndex((x) => !must.includes(x));
+      if (weakest < 0) feat.push(r); else feat[weakest] = r;
+    }
+    return mine.map((r) => ({ r, group, rank: sorted.indexOf(r) + 1, feat: all || feat.includes(r) }));
+  });
+}
+
 // req = { text, date, round: 1 to 4, split: true for a morning and an afternoon session }
 export function buildSessions(req, allRules, course) {
   const errors = [], rows = [], tz = course.timezone, { date, round } = req;
@@ -82,18 +102,20 @@ export function buildSessions(req, allRules, course) {
   const parts = req.split
     ? [['am', `${dayName} morning`, rows.filter((r) => r.mins <= cut)], ['pm', `${dayName} afternoon`, rows.filter((r) => r.mins > cut)]]
     : [['day', dayName, rows]];
-  const size = Object.values(rules.groups).reduce((a, b) => a + b, 0);
+  const open = rules.field?.open, size = Object.values(rules.groups).reduce((a, b) => a + b, 0);
   // Everyone in the list can be picked as Tournament Champion, on the card or not.
   const field = rows.map((r) => ({ name: r.name, tee: localTime(date, r.mins, tz) })).sort((a, b) => a.name.localeCompare(b.name));
   const sessions = [];
   for (const [part, name, list] of parts) {
     if (!list.length) continue;
-    if (list.length < size) { errors.push(`${name} has ${list.length} golfers. It needs at least ${size}.`); continue; }
-    const card = makeCard(list, rules, round > 1);
+    if (!open && list.length < size) { errors.push(`${name} has ${list.length} golfers. It needs at least ${size}.`); continue; }
+    const card = (open ? makeField : makeCard)(list, rules, round > 1);
+    const short = Object.keys(rules.picks).find((k) => card.filter((x) => x.group === k).length < rules.picks[k]);
+    if (short) { errors.push(`${name} has ${list.length} golfers, too few to fill Group ${short}.`); continue; }
     const golfers = {};
-    card.forEach(({ r, group, rank }, i) => {
+    card.forEach(({ r, group, rank, feat }, i) => {
       const id = `g${i + 1}`;
-      golfers[id] = { id, name: r.name, group, rank, tee: localTime(date, r.mins, tz), start: r.start, champ: r.champ || undefined };
+      golfers[id] = { id, name: r.name, group, rank, tee: localTime(date, r.mins, tz), start: r.start, champ: r.champ || undefined, ...(feat === false ? { feat } : {}) };
     });
     // Session times come from everyone who tees off in it, not only the golfers on the card.
     const tees = list.map((r) => localTime(date, r.mins, tz));

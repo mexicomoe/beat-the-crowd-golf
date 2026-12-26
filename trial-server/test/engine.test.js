@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mergeRules, sessionRules, checkRules, checkCourse, changes } from '../../trial/settings.js';
 import { COURSES } from '../../trial/courses.js';
 import * as E from '../../trial/engine.js';
+import { NAMES } from '../../trial/replay.js';
 import { buildSessions, localTime, parseClock } from '../../trial/field.js';
 
 const ALL = mergeRules(), PGA = COURSES['pga-national'], RULES = sessionRules(ALL, PGA, 1);
@@ -144,16 +145,50 @@ test('one pasted list makes the morning and the afternoon', () => {
   am[18] = '* ' + am[18];
   const r = buildSessions({ text: [...am, ...pm].join('\n'), date: '2027-02-25', round: 1, split: true }, ALL, PGA);
   assert.deepEqual(r.errors, []); assert.deepEqual(r.sessions.map((s) => s.session.name), ['Thursday morning', 'Thursday afternoon']);
-  const g = r.sessions[0].golfers; assert.ok(Object.values(g).some((x) => x.name === 'Am19' && x.champ)); assert.equal(g.g1.group, 'A'); assert.equal(g.g4.group, 'A'); assert.equal(g.g5.group, 'B'); assert.equal(g.g15.group, 'C'); assert.equal(r.sessions[0].field.length, 36);
+  const g = r.sessions[0].golfers; assert.ok(Object.values(g).some((x) => x.name === 'Am19' && x.champ)); assert.equal(g.g1.group, 'A'); assert.equal(g.g4.group, 'A'); assert.equal(g.g5.group, 'B'); assert.equal(g.g17.group, 'B'); assert.equal(g.g18.group, 'C'); assert.equal(Object.keys(g).length, 20); assert.equal(r.sessions[0].field.length, 36);
   assert.match(buildSessions({ text: 'Bob, 25:00, 1, 4', date: '2027-02-25', round: 1 }, ALL, PGA).errors[0], /tee time/);
-  assert.match(buildSessions({ text: am.slice(0, 9).join('\n'), date: '2027-02-25', round: 1, split: true }, ALL, PGA).errors[0], /needs at least 15/);
+  assert.match(buildSessions({ text: am.slice(0, 5).join('\n'), date: '2027-02-25', round: 1, split: true }, ALL, PGA).errors[0], /too few to fill Group B/);
   assert.equal(buildSessions({ text: am.join(', 0\n') + ', 0', date: '2027-01-30', round: 4 }, ALL, PGA).sessions[0].session.name, 'Saturday');
 });
 
-test('cards: longshots come after the gap, and the leader and defending champion are always on', () => {
-  const card = (n, o = {}, round = 2) => {
+test('whole field: Group B takes everyone between the favorites and the longshots', () => {
+  const field = (n, o = {}, round = 2) => {
     const text = Array.from({ length: n }, (_, i) => `${i + 1 === o.champ ? '* ' : ''}R${i + 1}, 9:00, 1, ${i + 1}, ${i + 1 === o.lead ? -9 : 0}`).join('\n');
     const r = buildSessions({ text, date: '2027-01-28', round }, ALL, PGA); assert.deepEqual(r.errors, []);
+    const all = Object.values(r.sessions[0].golfers), of = (k, f) => all.filter((g) => g.group === k && (!f || E.featured(g))).map((g) => g.rank);
+    return { n: ['A', 'B', 'C'].map((k) => of(k).length).join('/'), feat: ['A', 'B', 'C'].map((k) => of(k, true).join()) };
+  };
+  assert.deepEqual([60, 52, 72].map((n) => field(n).n), ['4/46/10', '4/39/9', '4/56/12']);
+  assert.deepEqual(field(60, { lead: 1 }).feat, ['1,2,3,4', '5,6,7,8,9,10,11,12', '51,52,53']);
+  assert.equal(field(60, { lead: 40, champ: 30 }).feat[1], '5,6,7,8,9,10,30,40');
+  assert.equal(field(60, { lead: 40 }, 1).feat[1], '5,6,7,8,9,10,11,12');                  // no leader in round 1
+  assert.deepEqual(field(60, { lead: 58, champ: 20 }).feat.slice(1), ['5,6,7,8,9,10,11,20', '51,52,58']);
+  assert.deepEqual(field(12).feat, ['1,2,3,4', '5,6,7,8,9', '10,11,12']);                  // 15 or fewer: everyone is featured
+  assert.equal(new Set(NAMES).size, 120);
+});
+
+test('a searched golfer: one per fan by hand, scored once picked, and he can win Who Goes Low', () => {
+  const w = world(RULES), extra = (id, group, rank, tee = T0) => { w.golfers[id] = { id, name: id, group, rank, tee, start: 1, feat: false }; };
+  extra('x1', 'B', 20); extra('x2', 'B', 21); extra('x3', 'B', 22, T0 + 60 * E.MIN);
+  w.session.closes = T0 + 200 * E.MIN;
+  const p = { team: ['A1', 'x1', 'B1', 'B2', 'C1'], wgl: 'x1', trap: 'B1', guess: 66 }, two = { ...p, team: ['A1', 'x1', 'x2', 'B2', 'C1'], trap: 'A1' };
+  assert.equal(E.checkPicks(w, p, T0 - 1), null); assert.match(E.checkPicks(w, two, T0 - 1), /1 searched golfer\./);
+  w.session.replay = {}; assert.equal(E.checkPicks(w, two, T0 - 1), null); delete w.session.replay;
+  assert.match(E.checkPicks(w, { ...p, wgl: null, team: ['A1', 'x2', 'B1', 'B2', 'C1'] }, T0 + 5 * E.MIN, true), /isn't being scored/);
+  const e = { id: 'f', start: 8000, team: p.team.map((g) => slot(g)), wgl: 'x1', trap: 'B1', guess: 66, at: T0 }; w.entries.f = e;
+  assert.deepEqual([E.tracked(w).has('x1'), E.tracked(w).has('x2')], [true, false]);
+  for (const id in w.golfers) if (!id.startsWith('x')) play(w, id);
+  assert.equal(E.allDone(w), false); play(w, 'x1', under(2)); assert.equal(E.allDone(w), true);
+  w.session.status = 'final'; assert.equal(E.scoreFan(w, e).wgl, 400); assert.equal(E.lowRound(w).low, 71);
+  play(w, 'A2', under(3)); assert.equal(E.scoreFan(w, e).wgl, 0);
+  w.scores = {}; assert.equal(E.autoReplacement(w, { ...e, team: ['A1', 'B1', 'B2', 'B3', 'C1'].map((g) => slot(g)) }, w.golfers.B1, T0 - 1).id, 'B4');
+});
+
+test('search off: longshots come after the gap, and the leader and defending champion are always on', () => {
+  const OLD = mergeRules({ 'field.open': false, groups: [[4, 0], [6, 0], [5, 10]].map(([n, skip], k) => ({ id: 'ABC'[k], skip, size: [n, n, n, n], pick: k === 1 ? 3 : 1, goesLow: 3 })) });
+  const card = (n, o = {}, round = 2) => {
+    const text = Array.from({ length: n }, (_, i) => `${i + 1 === o.champ ? '* ' : ''}R${i + 1}, 9:00, 1, ${i + 1}, ${i + 1 === o.lead ? -9 : 0}`).join('\n');
+    const r = buildSessions({ text, date: '2027-01-28', round }, OLD, PGA); assert.deepEqual(r.errors, []);
     const out = {}; for (const g of Object.values(r.sessions[0].golfers)) (out[g.group] ||= []).push(g.rank);
     return [out.A.join(), out.B.join(), out.C.join()];
   };
@@ -210,10 +245,10 @@ test('settings are checked, and only changes are saved', () => {
 });
 
 test('worked score 3: late-game fan is 78.15', () => {
-  const w = world(RULES), now = T0 + 120 * E.MIN; w.session.closes = now + 60 * E.MIN; w.session.lastTee = now + 30 * E.MIN;
-  w.golfers.C5.tee = T0 + 100 * E.MIN; assert.equal(E.lateGameFrom(w), w.golfers.C5.tee);
-  w.golfers.C5.tee = w.session.closes + 1; assert.equal(E.lateGameFrom(w), null);            // no late game when halfway comes first
-  w.golfers.C5.tee = T0; w.rules = structuredClone(RULES); w.rules.late.byCard = false; assert.equal(E.lateGameFrom(w), w.session.lastTee);
+  const w = world(structuredClone(RULES)), now = T0 + 120 * E.MIN; w.session.closes = now + 60 * E.MIN; w.session.lastTee = now + 30 * E.MIN; w.rules.late.byCard = true;
+  w.golfers.C3.tee = T0 + 100 * E.MIN; assert.equal(E.lateGameFrom(w), w.golfers.C3.tee);
+  w.golfers.C3.tee = w.session.closes + 1; assert.equal(E.lateGameFrom(w), null);            // no late game when halfway comes first
+  w.golfers.C3.tee = T0; w.rules.late.byCard = false; assert.equal(E.lateGameFrom(w), w.session.lastTee);
   w.entries = { a: { id: 'a', start: 8100, team: [], at: 1 }, b: { id: 'b', start: 8180, team: [], at: 1 } };
   assert.equal(E.lateStart(w), 8165);
   for (const id in w.golfers) play(w, id);

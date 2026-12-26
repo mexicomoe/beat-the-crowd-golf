@@ -25,17 +25,32 @@ export function teedOff(w, g, at) {
 export const firstSafe = (w, g, at) => (teedOff(w, g, at) ? recorded(w, g).length + 1 : 0);
 
 export const isDone = (w, g) => !!g.out || recorded(w, g).length === 18;
-export const allDone = (w) => Object.values(w.golfers).every((g) => isDone(w, g));
+export const featured = (g) => g.feat !== false;
+// The golfers whose scores matter: the featured ones and any a fan has picked.
+export function tracked(w) {
+  const ids = new Set(Object.values(w.golfers).filter(featured).map((g) => g.id));
+  for (const e of Object.values(w.entries)) if (!e.removed) for (const s of e.team) if (s.g) ids.add(s.g);
+  return ids;
+}
+export const allDone = (w) => [...tracked(w)].every((id) => isDone(w, w.golfers[id]));
+const total = (r) => r.reduce((a, x) => a + x.strokes, 0);
 
+// The lowest round by a featured golfer.
 export function lowRound(w) {
   let low = null, ids = [];
   for (const g of Object.values(w.golfers)) {
     const r = recorded(w, g);
-    if (g.out || r.length < 18) continue;
-    const t = r.reduce((a, x) => a + x.strokes, 0);
+    if (!featured(g) || g.out || r.length < 18) continue;
+    const t = total(r);
     if (low === null || t < low) { low = t; ids = [g.id]; } else if (t === low) ids.push(g.id);
   }
   return { low, ids };
+}
+
+// Right when he finishes and no featured golfer shoots lower. A searched golfer can win it too.
+export function wentLow(w, id, low = lowRound(w).low) {
+  const g = w.golfers[id], r = recorded(w, g);
+  return !g.out && r.length === 18 && (low == null || total(r) <= low);
 }
 
 export function trapResult(w, g) {
@@ -82,8 +97,7 @@ export function scoreFan(w, e) {
     calls.push({ win: win.id, g: p.g, hole: win.offers.find((o) => o.g === p.g).hole, ...r });
   }
   if (R.birdiesNext.limit != null) birdies = Math.min(birdies, c(R.birdiesNext.limit));
-  const lr = lowRound(w);
-  const wgl = final && e.wgl && lr.ids.includes(e.wgl) ? c(R.whoGoesLow[w.golfers[e.wgl].group]) : 0;
+  const wgl = final && e.wgl && wentLow(w, e.wgl) ? c(R.whoGoesLow[w.golfers[e.wgl].group]) : 0;
   const lowFive = five.reduce((a, x) => a + x.value, 0);
   let total = e.start - wgl - lowFive - trap.value - birdies;
   if (R.floor != null) total = Math.max(total, c(R.floor));
@@ -102,7 +116,7 @@ export function lateStart(w) {
 // The late game is for fans who join after the last tee-off. It has its own ranking and its own prize.
 // Returns when it begins, or null if entry closes first.
 export function lateGameFrom(w) {
-  const L = w.rules.late, tees = Object.values(w.golfers).filter((g) => !g.out || g.out.teed).map((g) => g.tee);
+  const L = w.rules.late, tees = Object.values(w.golfers).filter((g) => featured(g) && (!g.out || g.out.teed)).map((g) => g.tee);
   const from = L.byCard ? Math.max(...tees) : w.session.lastTee;
   return L.ownGame && from < w.session.closes ? from : null;
 }
@@ -140,7 +154,7 @@ export function birdieOffers(w, at, rng = Math.random) {
   let list = [];
   if (!w.rules.on.birdies) return list;
   for (const g of Object.values(w.golfers)) {
-    if (g.out || !teedOff(w, g, at)) continue;
+    if (!featured(g) || g.out || !teedOff(w, g, at)) continue;
     const i = firstSafe(w, g, at);
     if (i > 17) continue;
     const r = recorded(w, g);
@@ -177,7 +191,7 @@ export const canReplace = (w, e, g, at) => !g.out && !teedOff(w, g, at) && !e.te
 export function autoReplacement(w, e, gone, at) {
   const ok = Object.values(w.golfers).filter((g) => canReplace(w, e, g, at)).sort((a, b) => a.rank - b.rank);
   const same = ok.filter((g) => g.group === gone.group);
-  if (same.length) return same.find((g) => g.rank > gone.rank) || same[0];
+  for (const list of [same.filter(featured), same]) if (list.length) return list.find((g) => g.rank > gone.rank) || list[0];
   return ok.sort((a, b) => Math.abs(a.rank - gone.rank) - Math.abs(b.rank - gone.rank) || a.rank - b.rank)[0] || null;
 }
 
@@ -198,6 +212,11 @@ export function entryCloses(rules, tees, weekend) {
   return Math.floor((first + (end - first) * rules.late.closesAtPercent / 100) / MIN) * MIN;
 }
 
+// How many searched golfers one fan may use. Scores load by themselves in a replay, so it has no limit.
+export const searchLimit = (w) => (w.session.replay ? 99 : w.rules.field?.open ? w.rules.field.perFan ?? 99 : 0);
+// With hand scoring, nobody has kept a searched golfer's score until a fan picks him.
+export const unscored = (w, g, at, ids = tracked(w)) => !w.session.replay && !ids.has(g.id) && teedOff(w, g, at);
+
 // Returns an error message, or null if the picks are allowed at this moment.
 export function checkPicks(w, p, at, late) {
   const gs = (p.team || []).map((id) => w.golfers[id]);
@@ -207,7 +226,11 @@ export function checkPicks(w, p, at, late) {
   for (const k in need) if (gs.filter((g) => g.group === k).length !== need[k]) return `You need ${need[k]} from Group ${k}.`;
   const out = gs.find((g) => g.out);
   if (out) return `${out.name} has withdrawn. Pick someone else.`;
-  const all = Object.values(w.golfers);
+  const limit = searchLimit(w), extra = gs.filter((g) => !featured(g));
+  if (extra.length > limit) return `You can use ${limit} searched ${limit === 1 ? 'golfer' : 'golfers'}. The rest must be featured.`;
+  const ids = tracked(w), late0 = late && gs.find((g) => unscored(w, g, at, ids));
+  if (late0) return `${late0.name} has teed off and isn't being scored. Pick someone else.`;
+  const all = Object.values(w.golfers).filter((g) => featured(g) || (limit && !unscored(w, g, at, ids)));
   const canWgl = (g) => w.rules.on.goesLow && !g.out && (!late || !teedOff(w, g, at));
   if (p.wgl == null) {
     if (all.some(canWgl)) return 'Pick who goes low.';
